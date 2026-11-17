@@ -12,7 +12,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.offgridtap.protocol.cbor.Cbor;
 import com.offgridtap.protocol.cbor.CborException;
-import com.offgridtap.protocol.crypto.P256;
 import com.offgridtap.protocol.message.AcceptanceRecord;
 import com.offgridtap.protocol.message.BatchCertificate;
 import com.offgridtap.protocol.message.FreshnessStamp;
@@ -24,10 +23,8 @@ import com.offgridtap.protocol.message.Signed;
 import com.offgridtap.protocol.nfc.Apdu;
 import com.offgridtap.protocol.nfc.Chunks;
 import java.io.File;
-import java.security.KeyPair;
 import java.security.interfaces.ECPublicKey;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
@@ -41,27 +38,29 @@ import org.junit.jupiter.api.Test;
 class VectorsTest {
 
     private static File dir;
-    private static Map<String, KeyPair> keys;
+    private static Map<String, ECPublicKey> keys;
 
     @BeforeAll
     static void load() throws Exception {
         dir = VectorFiles.dir();
-        List<KeyPair> list = VectorFiles.keysFrom(VectorFiles.read(dir, "keys.json"));
-        keys = new HashMap<>();
-        for (int i = 0; i < VectorFiles.KEY_NAMES.length; i++) {
-            keys.put(VectorFiles.KEY_NAMES[i], list.get(i));
-        }
+        // Public keys only: verifying the vectors never needs a private key.
+        keys = VectorFiles.publicKeysFrom(VectorFiles.read(dir, VectorFiles.PUBLIC_KEYS_FILE));
     }
 
     private static ECPublicKey pub(String name) {
-        return (ECPublicKey) keys.get(name).getPublic();
+        return keys.get(name);
     }
 
+    // The committed vectors must never carry private key material again.
     @Test
-    void keyPairsMatch() throws Exception {
-        byte[] data = {1, 2, 3};
-        for (String name : VectorFiles.KEY_NAMES) {
-            assertTrue(P256.verify(pub(name), data, P256.sign(keys.get(name).getPrivate(), data)), name);
+    void noPrivateKeyMaterialInCommittedVectors() throws Exception {
+        File[] files = dir.listFiles((d, name) -> name.endsWith(".json")
+                && !name.equals(VectorFiles.PRIVATE_KEYS_FILE));
+        assertTrue(files != null && files.length > 0);
+        for (File f : files) {
+            String text = new String(java.nio.file.Files.readAllBytes(f.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(!text.contains("private"), f.getName() + " mentions private key material");
         }
     }
 

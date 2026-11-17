@@ -227,6 +227,11 @@ capture = retry, timing only.
   shortcut, in any layer.
 - **Separate OffGridTap keys per job:** batch certificates, freshness stamps, merchant
   credentials. Every signed object carries a key ID; verifiers check key purpose and revocation.
+- **Never commit or push a secret: private keys (test keys included), credentials, tokens,
+  `.env` files, keystores.** Secrets live in gitignored files (see `.gitignore`); committed
+  files hold public keys only. If a secret is ever committed, stop, tell the user, rotate it,
+  and remove it from history. Check `git status` and the staged diff for key material before
+  every commit.
 - **Never log** keys, full entries, BVN/NIN, amounts or merchant names — SDK logs end up in
   partners' crash reporters. Error codes only. (Nigeria Data Protection Act 2023.)
 - **Near-zero dependencies.** `protocol` has no runtime dependencies; SDKs bundle nothing a host

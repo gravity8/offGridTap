@@ -28,7 +28,9 @@ import java.security.spec.ECParameterSpec;
 import java.security.spec.ECPrivateKeySpec;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Reading and writing the JSON test vectors. Shared by {@link VectorGenerator} and {@link VectorsTest}. */
 final class VectorFiles {
@@ -87,19 +89,22 @@ final class VectorFiles {
     }
 
     // ---- keys ----
+    //
+    // Only public keys are committed (public-keys.json): verifying the vectors needs nothing
+    // else. Private keys stay in PRIVATE_KEYS_FILE, which is gitignored and used only by the
+    // generator to keep keys stable between regenerations. Never commit a private key, test
+    // keys included.
 
-    static JsonObject keysJson(List<KeyPair> keys) {
+    static final String PUBLIC_KEYS_FILE = "public-keys.json";
+    static final String PRIVATE_KEYS_FILE = "private-keys.json";
+
+    static JsonObject publicKeysJson(List<KeyPair> keys) {
         JsonObject root = new JsonObject();
-        root.addProperty("warning", "TEST KEYS ONLY. Published on purpose. Never use them anywhere real.");
         JsonObject ks = new JsonObject();
         for (int i = 0; i < KEY_NAMES.length; i++) {
-            JsonObject k = new JsonObject();
-            BigInteger s = ((ECPrivateKey) keys.get(i).getPrivate()).getS();
-            k.addProperty("private_scalar", hex(fixed32(s)));
-            k.addProperty("public_key", hex(P256.encodePublicKey((ECPublicKey) keys.get(i).getPublic())));
-            ks.add(KEY_NAMES[i], k);
+            ks.addProperty(KEY_NAMES[i], hex(P256.encodePublicKey((ECPublicKey) keys.get(i).getPublic())));
         }
-        root.add("keys", ks);
+        root.add("public_keys", ks);
         JsonObject ids = new JsonObject();
         ids.addProperty("batch_issuer", hex(Fixture.BATCH_KEY_ID));
         ids.addProperty("stamp_issuer", hex(Fixture.STAMP_KEY_ID));
@@ -108,16 +113,38 @@ final class VectorFiles {
         return root;
     }
 
-    static List<KeyPair> keysFrom(JsonObject root) throws Exception {
-        JsonObject ks = root.getAsJsonObject("keys");
+    static Map<String, ECPublicKey> publicKeysFrom(JsonObject root) throws Exception {
+        JsonObject ks = root.getAsJsonObject("public_keys");
+        Map<String, ECPublicKey> out = new HashMap<>();
+        for (String name : KEY_NAMES) {
+            out.put(name, P256.decodePublicKey(bytes(ks, name)));
+        }
+        return out;
+    }
+
+    /** Local only (gitignored). */
+    static JsonObject privateKeysJson(List<KeyPair> keys) {
+        JsonObject ks = new JsonObject();
+        for (int i = 0; i < KEY_NAMES.length; i++) {
+            BigInteger s = ((ECPrivateKey) keys.get(i).getPrivate()).getS();
+            ks.addProperty(KEY_NAMES[i], hex(fixed32(s)));
+        }
+        JsonObject root = new JsonObject();
+        root.addProperty("warning", "LOCAL ONLY. Gitignored. Never commit or share this file.");
+        root.add("private_scalars", ks);
+        return root;
+    }
+
+    /** Rebuilds key pairs from the local private file plus the committed public file. */
+    static List<KeyPair> keyPairsFrom(JsonObject privateRoot, JsonObject publicRoot) throws Exception {
+        JsonObject scalars = privateRoot.getAsJsonObject("private_scalars");
+        Map<String, ECPublicKey> pubs = publicKeysFrom(publicRoot);
         ECParameterSpec params = p256Params();
         List<KeyPair> out = new ArrayList<>();
         for (String name : KEY_NAMES) {
-            JsonObject k = ks.getAsJsonObject(name);
             PrivateKey priv = KeyFactory.getInstance("EC").generatePrivate(
-                    new ECPrivateKeySpec(new BigInteger(1, bytes(k, "private_scalar")), params));
-            ECPublicKey pub = P256.decodePublicKey(bytes(k, "public_key"));
-            out.add(new KeyPair(pub, priv));
+                    new ECPrivateKeySpec(new BigInteger(1, bytes(scalars, name)), params));
+            out.add(new KeyPair(pubs.get(name), priv));
         }
         return out;
     }

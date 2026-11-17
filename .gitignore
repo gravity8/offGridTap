@@ -3,3 +3,18 @@ build/
 .idea/
 *.iml
 .DS_Store
+
+# Secrets: never commit key material or credentials, test keys included.
+test-vectors/private-keys.json
+*private-key*
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.jks
+*.keystore
+.env
+.env.*
+local.properties
+secrets/

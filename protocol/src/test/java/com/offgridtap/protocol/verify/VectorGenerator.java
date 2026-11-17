@@ -47,7 +47,8 @@ import java.util.List;
 
 /**
  * Writes the committed test vectors in {@code test-vectors/}. Run with
- * {@code gradle :protocol:generateVectors}. Keys are kept from an existing keys.json, so bodies,
+ * {@code gradle :protocol:generateVectors}. Keys are kept from the local, gitignored
+ * private-keys.json when present, so bodies,
  * hashes of bodies and verdicts are stable; ECDSA signatures are randomized, so envelopes change
  * on every run. Regenerate only when the protocol changes.
  *
@@ -69,11 +70,15 @@ public final class VectorGenerator {
         if (!dir.isDirectory() && !dir.mkdirs()) {
             throw new IllegalStateException("cannot create " + dir);
         }
-        File keysFile = new File(dir, "keys.json");
-        List<KeyPair> keys = keysFile.exists()
-                ? VectorFiles.keysFrom(VectorFiles.read(dir, "keys.json"))
+        // Private keys live only in a gitignored local file. Without it (fresh checkout), new keys
+        // are generated and every vector changes.
+        File privateFile = new File(dir, VectorFiles.PRIVATE_KEYS_FILE);
+        List<KeyPair> keys = privateFile.exists()
+                ? VectorFiles.keyPairsFrom(VectorFiles.read(dir, VectorFiles.PRIVATE_KEYS_FILE),
+                        VectorFiles.read(dir, VectorFiles.PUBLIC_KEYS_FILE))
                 : Fixture.randomKeys();
-        VectorFiles.write(dir, "keys.json", VectorFiles.keysJson(keys));
+        VectorFiles.write(dir, VectorFiles.PRIVATE_KEYS_FILE, VectorFiles.privateKeysJson(keys));
+        VectorFiles.write(dir, VectorFiles.PUBLIC_KEYS_FILE, VectorFiles.publicKeysJson(keys));
 
         VectorGenerator g = new VectorGenerator(new Fixture(keys), dir);
         g.cbor();
