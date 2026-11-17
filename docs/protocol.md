@@ -158,6 +158,12 @@ The backend re-runs every merchant check on every upload, then:
   since the last accepted one.
 - Only a verified acceptance record marks an entry ACCEPTED (see tap 2).
 - One lock around "build entry → sign → normalize to low-S → save PENDING".
+- If the app dies after the hardware signed but before the save, the key is spent and no entry
+  exists. The next signature attempt finds the key used and the batch stops offline use
+  (BROKEN); the held money comes back through the timed release. No entry was sent, so no
+  merchant can claim it. (Chosen over a separate "about to sign" record, which can't recover the
+  signature either.)
+- A signed entry never re-signed: a repeated approve for the same request returns the stored entry.
 
 ## Decided
 
@@ -198,10 +204,17 @@ the customer SDK in the "other" category. Placeholder until we decide whether to
 
 **Status words:** `90 00` ok · `67 00` wrong length · `6A 86` bad P1/P2 · `6D 00` unknown
 instruction · `6E 00` unknown class · `69 85` wrong state or out-of-order chunk · `6A 84`
-message too large · `69 84` acceptance record failed the customer's checks.
+message too large · `69 84` the request or acceptance record failed the customer's checks.
 
-**Tap 1:** SELECT (state `01`) → PUT kind `01` chunks → `90 00` on the last. The reader shows
-"tap again"; the customer phone verifies the request and asks for PIN or biometric.
+**Tap 1:** SELECT → PUT kind `01` chunks. The card verifies the request on the last chunk and
+answers `90 00` (shown to the customer, who is asked for PIN or biometric) or `69 84` (refused).
+A request may arrive while an earlier signed entry is still waiting (state `02`): it replaces
+it, and the earlier entry is voided by the next one. A retried last chunk gets the same answer.
+
+**Lost answers:** if the answer to the last acceptance PUT is lost, the customer phone already
+holds the verified acceptance; the merchant sees "paid, unconfirmed" and a retry finds nothing
+waiting. If the acceptance never reached the card, the entry stays PENDING and the next tap 2
+re-sends it and gets the stored acceptance.
 
 **Tap 2:** SELECT (state `02` + request_id) → GET kind `02` chunks until `flags` bit 0 → reader
 runs its checks → PUT kind `03` chunks of the acceptance record. The card answers the last PUT

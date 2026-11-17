@@ -78,8 +78,10 @@ work, Ops = release/process.
 | Doze and aggressive OEM battery management (Tecno, Infinix, itel, Xiaomi) kill the 4 h refresh | Refresh on app open, on network regained, and opportunistically via WorkManager. Never depend on the schedule | Pilot metric: share of customers whose stamp went stale | SDK, pilot |
 | Buggy Keystore/StrongBox on some brands (silent failures, slow signing, early storage exhaustion) | Device test lab built on phones Nigerians actually carry; block failing models remotely via attestation data | Per-model device test suite (Final Solution Design p. 43) | SDK, P2 |
 | NFC reader times out | Card-emulation handler replies fast; signing and DB writes off the main thread; signing happens between the two taps | Timing measured on real phone pairs | SDK |
-| Two threads sign entry j | Single lock around "build entry → sign → save PENDING" | Concurrency test in simulator and SDK | P1, SDK |
-| Crash loses a signed entry | Save PENDING durably before sending; on-disk state always matches what the hardware consumed | Kill the app at every step of the sign sequence; no signed entry lost, no key reused | P1, SDK |
+| Two threads sign entry j | Single lock around "build entry → sign → save PENDING" (`CustomerWallet` is fully synchronized) | Scenario `concurrent_approve` (done); repeat on Android | P1 ✓, SDK |
+| Crash loses a signed entry | Save PENDING durably before sending. A crash between the hardware signing and the save spends the key with no stored entry: the next attempt finds the key used, the batch goes BROKEN (timed release). Nothing was sent, so no money moves | Scenarios `customer_crash_while_saving_signed_entry`, `customer_crash_while_saving_acceptance`, `merchant_crash_while_saving_acceptance`, `FileStoreTest` (done); repeat on Android | P1 ✓, SDK |
+| Rollback: restore an old app backup to re-spend | Single-use keys: the restored app's key j is already spent | Scenario `rollback_blocked_by_single_use_keys`; with keys that could sign twice, `broken_hardware_conflict_detected` shows the platform catches it | P1 ✓, device tests |
+| Torn tap: field drops or an answer is lost mid-exchange | Re-send the same entry; merchant returns the stored acceptance; nothing counted twice | Scenarios `nfc_drop_tap1_every_exchange`, `nfc_drop_tap2_every_exchange`, `lost_acceptance_resend` | P1 ✓ |
 | Storage migration loses a PENDING entry | Every migration tested against real data from every previous SDK version | Migration test suite with fixtures per version | SDK |
 
 ## 7. Running an SDK in production

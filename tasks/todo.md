@@ -1,3 +1,87 @@
+# Phase 1 — Phone simulator (approved 2026-11-17; built on branch `phase-1/phone-simulator`)
+
+Goal: software customer and merchant phones that run the whole Model C flow end to end with no
+real phone and no backend yet, built so the same logic becomes the core of the Android SDKs.
+
+**Done when:** `sim demo` runs hold → offline ₦4,000 tap (two taps over simulated APDUs) →
+reconnect → claim → CLOSE → ₦6,000 released; fault-injection tests prove a signed entry is never
+lost or re-signed, at every crash point and NFC drop point.
+
+## Shape
+
+Two new Gradle modules, both Java 11, no runtime dependencies besides `protocol`:
+
+- **`phone-core`** — the phone logic, with every platform dependency behind an interface:
+  - `CustomerWallet`: batch + log state, room, next entry, void list, PENDING → ACCEPTED,
+    tap-1 handling, sign-and-save under one lock, tap-2 bundle, acceptance check, CLOSE.
+  - `MerchantTerminal`: issue requests, request state, run `MerchantVerifier`, sign
+    acceptances, window totals, idempotent re-send, claims queue.
+  - `CardService` / `ReaderSession`: the APDU state machines (SELECT / PUT / GET) around them.
+  - Interfaces: `SingleUseKeys` (Keystore later), `WalletStore` / `TerminalStore` (Room later),
+    `Platform` (HTTP later), `Clock` (elapsedRealtime + boot count later).
+  - The Android SDKs wrap this module from Kotlin instead of re-implementing it, so the logic
+    exists once. (Mobile engineer still owns Keystore, HCE, storage and UI.)
+- **`simulator`** — software implementations + CLI:
+  - `SoftwareKeys`: single-use enforced in software (refuses a second signature).
+  - In-memory and file-backed stores, with crash injection.
+  - `FakePlatform`: in-process stand-in for Phase 2/3 — issuer keys (three purposes), Model C
+    batch with a mock hold, stamps, merchant credentials, claim inbox. No settlement logic:
+    that is Phase 3 and replaces this.
+  - `NfcLink`: passes APDUs between `ReaderSession` and `CardService`, with fault injection
+    (field drops after chunk k, lost answers).
+  - CLI: `sim demo` (narrated Model C flow) and `sim scenarios` (runs the fault suites).
+
+## Tasks
+- [x] Gradle modules `phone-core` and `simulator`; shared rules moved to the root
+      `build.gradle.kts`; dependency check covers `protocol` and `phone-core` (proven to fail
+      when a library is added)
+- [x] Interfaces: `SingleUseKeys`, `Signer`, `BlobStore` (one snapshot store instead of separate
+      wallet/terminal stores), `Platform`, `Clock`
+- [x] `CustomerWallet` (room, void list, PENDING/ACCEPTED/VOIDED, close, upload, rollback-safe)
+- [x] `MerchantTerminal` (requests, window total, re-send, claims outbox)
+- [x] `CardService` / `ReaderSession` over `Apdu` + `Chunks`, two-tap flow
+- [x] `SoftwareKeys`, memory/file/crashing stores, `FakePlatform`, `NfcLink`, `World` clock
+- [x] Fault suites: NFC drop and lost answer at every exchange of both taps; lost acceptance →
+      re-send → stored acceptance; crash during each save; two threads approving; rollback;
+      broken-hardware conflict
+- [x] `sim demo` and `sim scenarios` (14 scenarios)
+- [x] Threat model rows for P1 updated with their tests
+
+## Review (2026-11-17)
+
+**Built:** `phone-core` (customer wallet, merchant terminal, card and reader state machines) and
+`simulator` (software keys, stores with crash injection, fake platform + partner, NFC link with
+fault injection, 14 scenarios, CLI). `sim demo` reproduces the design doc's worked example:
+₦15,000 → ₦10,000 held → ₦4,000 paid offline → ₦11,000 balance, ₦6,000 held → CLOSE → ₦11,000
+available.
+
+**Verified:** `gradle check` — protocol 156 tests, simulator 15 (14 scenarios + file-store
+restart), 0 failed, 0 skipped; dependency checks pass.
+
+**Changed from the plan:**
+- One `BlobStore` snapshot interface instead of separate wallet and terminal stores.
+- No separate "about to sign" record: it can't recover a lost signature either. A crash between
+  signing and saving makes the batch BROKEN (timed release); nothing was sent. Written into
+  `docs/protocol.md`.
+- `phone-core` has no unit tests of its own; it is tested end to end through the simulator
+  scenarios. Worth adding focused unit tests before the SDK team builds on it.
+
+**Found while testing:** if only the answer to the final acceptance PUT is lost, the customer
+already holds the acceptance and a retry finds nothing waiting. Correct behaviour; the first
+scenario draft expected a re-send. Spec now says so.
+
+**Not done / not verified:**
+- Nothing has run on Android.
+- `FakePlatform` checks signatures and dedupes claims only; real settlement is Phase 3.
+- The conflict scenario stops at "flagged"; paying the second merchant from the reserve and
+  blocking the device are Phase 3.
+- A BROKEN wallet has no way back to NONE yet (needs the platform's timed release, Phase 3).
+- Not committed.
+
+## Deferred
+- Load test (50,000 phones reconnecting): needs the real backend — Phase 2/3.
+- Real attestation, Play Integrity, HTTP, pinning: Phase 2 and SDK.
+
 # Phase 0 — Protocol contract
 
 Goal: one Java library (`protocol`) that encodes, hashes, signs and verifies every OffGridTap

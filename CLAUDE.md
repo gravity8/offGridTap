@@ -238,12 +238,12 @@ capture = retry, timing only.
 
 ## Build order (platform first, contract before platform)
 
-- [ ] **Phase 0 — Protocol contract.** Byte layouts for batch cert, freshness stamp, log entry,
+- [x] **Phase 0 — Protocol contract.** Byte layouts for batch cert, freshness stamp, log entry,
   acceptance record, NFC chunks (two-tap). Shared library: encode, hash, sign, verify. **Test
   vectors** (exact bytes, hashes, signatures) every implementation must reproduce.
-- [ ] **Phase 1 — Phone simulator (CLI).** Software keys. Enrol, receive batch, sign entries, run
-  the 12 checks, sign acceptances, upload claims. Reference impl for the mobile engineer and
-  load-test tool (e.g. 50,000 phones reconnecting).
+- [x] **Phase 1 — Phone simulator (CLI).** Software keys. Enrol, receive batch, sign entries, run
+  the 12 checks, sign acceptances, upload claims. Reference impl for the mobile engineer.
+  Load test (50,000 phones reconnecting) moved to Phase 2/3: it needs the real backend.
 - [ ] **Phase 2 — Issuing.** Issuer key in KMS → attestation verifier (use Google
   `android/keyattestation` test data; don't hand-roll ASN.1) → enrolment → batch issuance →
   freshness stamps every 4 h → Model C hold adapter against mock partner.
@@ -265,12 +265,32 @@ protocol library, test vectors. Mobile engineer owns Keystore, HCE/NFC, local st
 
 ## Open questions
 
-- Certificate field name: `model` vs `funding_mode`.
 - Capture timing (per claim vs per batch), hold safety margin, batch rotation threshold.
 - Which partners offer a hold API (start with wallets/MFBs: OPay, PalmPay, Moniepoint, Kuda);
   Access Bank sandbox vs mock for the demo.
 - Nigerian counsel: licensing position; whether holds survive freezes/court orders.
 - Partner pricing: 1.5% vs flat fee.
+
+## Repository layout and commands
+
+| Module | What | Ships? |
+|---|---|---|
+| `protocol/` | Messages, CBOR, signatures, verifiers, NFC codec | Yes: backend + Android SDKs |
+| `phone-core/` | `CustomerWallet`, `MerchantTerminal`, `CardService`, `ReaderSession`; Keystore, storage, HTTP and clock behind interfaces | Yes: wrapped by the Android SDKs from Kotlin |
+| `simulator/` | Software keys, stores with crash injection, `FakePlatform`, `NfcLink`, scenarios, CLI | No: dev tool |
+
+Shipped modules: Java 11 API (compiler-enforced), no external runtime dependencies
+(`checkNoRuntimeDependencies`, part of `check`).
+
+```bash
+gradle check                              # all tests + dependency checks
+gradle :simulator:run --args=demo         # narrated Model C payment
+gradle :simulator:run --args=scenarios    # every end-to-end and fault scenario
+gradle :protocol:generateVectors          # only when the protocol changes on purpose
+```
+
+`FakePlatform` is a stand-in with no real settlement logic; Phase 2/3 replace it. Use the
+installed `gradle`: the wrapper's first download times out on slow networks.
 
 ## Workflow
 
