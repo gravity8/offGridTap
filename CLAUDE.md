@@ -249,9 +249,10 @@ capture = retry, timing only.
 - [x] **Phase 1 — Phone simulator (CLI).** Software keys. Enrol, receive batch, sign entries, run
   the 12 checks, sign acceptances, upload claims. Reference impl for the mobile engineer.
   Load test (50,000 phones reconnecting) moved to Phase 2/3: it needs the real backend.
-- [ ] **Phase 2 — Issuing.** Issuer key in KMS → attestation verifier (use Google
-  `android/keyattestation` test data; don't hand-roll ASN.1) → enrolment → batch issuance →
-  freshness stamps every 4 h → Model C hold adapter against mock partner.
+- [x] **Phase 2 — Issuing.** Attestation verifier (Google `keyattestation` 0.4 + our policy) →
+  enrolment → batch issuance → freshness stamps → Model C hold adapter against the mock partner.
+  Issuer keys are local (gitignored) and Play Integrity is a sandbox-only stub, both behind
+  interfaces; Cloud KMS and the real integrity check wait for Google Cloud access.
 - [ ] **Phase 3 — Settlement.** Claims engine (either phone, full log verification, dedupe on
   `(batch_id, entry_no)`, conflict detection, instruct capture/pay) → ledger → CLOSE with instant
   release → timed release.
@@ -282,20 +283,30 @@ protocol library, test vectors. Mobile engineer owns Keystore, HCE/NFC, local st
 |---|---|---|
 | `protocol/` | Messages, CBOR, signatures, verifiers, NFC codec | Yes: backend + Android SDKs |
 | `phone-core/` | `CustomerWallet`, `MerchantTerminal`, `CardService`, `ReaderSession`; Keystore, storage, HTTP and clock behind interfaces | Yes: wrapped by the Android SDKs from Kotlin |
-| `simulator/` | Software keys, stores with crash injection, `FakePlatform`, `NfcLink`, scenarios, CLI | No: dev tool |
+| `simulator/` | Software keys, stores with crash injection, `FakePlatform`, `HttpPlatform` (real-platform client), `NfcLink`, scenarios, CLI | No: dev tool |
+| `platform/` | The backend: Spring Boot 4.1, Java 21, Postgres + Flyway. Issuing API (docs/api.md), attestation, hold adapter | Backend only |
+| `mock-partner/` | A stand-in bank: holds over HTTP (JSON), in memory | No: dev tool |
 
 Shipped modules: Java 11 API (compiler-enforced), no external runtime dependencies
-(`checkNoRuntimeDependencies`, part of `check`).
+(`checkNoRuntimeDependencies`, part of `check`). Backend modules may use Java 21 and libraries,
+but are never a dependency of a shipped module.
 
 ```bash
+colima start                              # needed by platform tests (Testcontainers Postgres)
 gradle check                              # all tests + dependency checks
 gradle :simulator:run --args=demo         # narrated Model C payment
 gradle :simulator:run --args=scenarios    # every end-to-end and fault scenario
 gradle :protocol:generateVectors          # only when the protocol changes on purpose
 ```
 
-`FakePlatform` is a stand-in with no real settlement logic; Phase 2/3 replace it. Use the
-installed `gradle`: the wrapper's first download times out on slow networks.
+Platform tests use Testcontainers on **Colima** (not Docker Desktop); the build points
+Testcontainers at `~/.colima/default/docker.sock`. Running the platform itself locally needs a
+`offgridtap` database on the local Postgres and the mock bank on port 8081 (see
+`platform/src/main/resources/application.yml`, sandbox defaults). Issuer keys are created on
+first run under `platform/secrets/` (gitignored).
+
+`FakePlatform` is a stand-in with no real settlement logic; Phase 3 replaces its settlement
+side. Use the installed `gradle`: the wrapper's first download times out on slow networks.
 
 ## Workflow
 

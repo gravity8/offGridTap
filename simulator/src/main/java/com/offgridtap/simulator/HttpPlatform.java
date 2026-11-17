@@ -1,0 +1,244 @@
+package com.offgridtap.simulator;
+
+import com.offgridtap.phone.KeyListEntry;
+import com.offgridtap.phone.Platform;
+import com.offgridtap.protocol.cbor.Cbor;
+import com.offgridtap.protocol.cbor.CborException;
+import com.offgridtap.protocol.cbor.CborValue;
+import com.offgridtap.protocol.crypto.P256;
+import com.offgridtap.protocol.crypto.TrustedKeys.Purpose;
+import com.offgridtap.protocol.message.DeviceRequest;
+import com.offgridtap.protocol.message.InvalidMessageException;
+import com.offgridtap.protocol.message.Signed;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.SecureRandom;
+import java.security.interfaces.ECPublicKey;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.TreeMap;
+
+/**
+ * The simulator's client for the real platform (docs/api.md). A software device key stands in
+ * for the phone's attested Keystore key, so the platform must run in its sandbox SIMULATOR
+ * attestation mode.
+ *
+ * <p>Issuing only (Phase 2). Claims and merchant sync with block list and limits are Phases 3
+ * and 4: {@link #uploadLog} and {@link #uploadClaims} fail.
+ */
+public final class HttpPlatform implements Platform {
+
+    /** A non-2xx answer, with the platform's error code. */
+    public static final class PlatformError extends IOException {
+        public final int status;
+        public final String code;
+
+        PlatformError(int status, String code) {
+            super("HTTP " + status + " " + code);
+            this.status = status;
+            this.code = code;
+        }
+    }
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final long DEFAULT_MERCHANT_LIMIT = 5_000_000;
+
+    private final String baseUrl;
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    private final SoftwareSigner deviceKey = new SoftwareSigner();
+    private byte[] deviceId;
+    private byte[] customerRef;
+
+    public HttpPlatform(String baseUrl) {
+        this.baseUrl = baseUrl;
+    }
+
+    // ---- enrolment (not part of the Platform interface yet) ----
+
+    /** Enrols this simulated phone for the partner customer behind {@code partnerToken}. */
+    public void enrol(String partnerToken) throws IOException {
+        TreeMap<Long, CborValue> p = new TreeMap<>();
+        p.put(0L, new CborValue.Bytes(partnerToken.getBytes(StandardCharsets.UTF_8)));
+        p.put(2L, new CborValue.Bytes(P256.encodePublicKey(deviceKey.publicKey())));
+        p.put(3L, new CborValue.Bytes(new byte[0]));
+        CborValue.Map r = call("/v1/devices", signedRequest(DeviceRequest.NO_DEVICE, DeviceRequest.ENROL, p));
+        deviceId = bytes(r, 0);
+        customerRef = bytes(r, 1);
+    }
+
+    public byte[] customerRef() {
+        return customerRef.clone();
+    }
+
+    public byte[] deviceId() {
+        return deviceId.clone();
+    }
+
+    // ---- Platform ----
+
+    /** {@code customerRef} is ignored: the platform knows the customer from the enrolled device. */
+    @Override
+    public BatchGrant requestBatch(byte[] customerRef, long amount, List<ECPublicKey> keys) throws IOException {
+        return requestBatchWithId(random(16), amount, keys);
+    }
+
+    /** With an explicit request ID: retrying with the same ID returns the same batch. */
+    public BatchGrant requestBatchWithId(byte[] requestId, long amount, List<ECPublicKey> keys) throws IOException {
+        requireEnrolled();
+        List<CborValue> ks = new ArrayList<>();
+        for (ECPublicKey k : keys) {
+            TreeMap<Long, CborValue> m = new TreeMap<>();
+            m.put(0L, new CborValue.Bytes(P256.encodePublicKey(k)));
+            ks.add(new CborValue.Map(m));
+        }
+        TreeMap<Long, CborValue> p = new TreeMap<>();
+        p.put(0L, new CborValue.Bytes(requestId));
+        p.put(1L, new CborValue.Uint(amount));
+        p.put(2L, new CborValue.Array(ks));
+        p.put(3L, new CborValue.Bytes(new byte[0]));
+        CborValue.Map r = call("/v1/batches", signedRequest(deviceId, DeviceRequest.REQUEST_BATCH, p));
+        return new BatchGrant(bytes(r, 0), bytes(r, 1), keyList(r.get(2)));
+    }
+
+    @Override
+    public byte[] refreshStamp(byte[] batchId) throws IOException {
+        requireEnrolled();
+        TreeMap<Long, CborValue> p = new TreeMap<>();
+        p.put(0L, new CborValue.Bytes(batchId));
+        return bytes(call("/v1/batches/stamp", signedRequest(deviceId, DeviceRequest.REFRESH_STAMP, p)), 0);
+    }
+
+    @Override
+    public void uploadLog(byte[] bundle, List<byte[]> acceptances) throws IOException {
+        throw new IOException("settlement is not built yet (Phase 3)");
+    }
+
+    /** Server time and trusted keys from the platform; block list and limits come in Phase 4. */
+    @Override
+    public MerchantSync merchantSync(byte[] merchantRef, byte[] posId) throws IOException {
+        CborValue.Map r = decode(send(HttpRequest.newBuilder(URI.create(baseUrl + "/v1/keys")).GET()));
+        return new MerchantSync(uint(r, 0), keyList(r.get(1)), new ArrayList<>(), DEFAULT_MERCHANT_LIMIT);
+    }
+
+    @Override
+    public void uploadClaims(List<Claim> claims) throws IOException {
+        throw new IOException("settlement is not built yet (Phase 3)");
+    }
+
+    /** Sandbox only: a merchant credential signed by the platform's merchant key. */
+    public byte[] provisionMerchant(byte[] merchantRef, byte[] posId, ECPublicKey posKey, String name) throws IOException {
+        TreeMap<Long, CborValue> m = new TreeMap<>();
+        m.put(0L, new CborValue.Bytes(merchantRef));
+        m.put(1L, new CborValue.Bytes(posId));
+        m.put(2L, new CborValue.Bytes(P256.encodePublicKey(posKey)));
+        m.put(3L, new CborValue.Bytes(name.getBytes(StandardCharsets.UTF_8)));
+        return bytes(call("/v1/admin/merchants", Cbor.encode(new CborValue.Map(m))), 0);
+    }
+
+    // ---- requests ----
+
+    /** Gets a fresh nonce and signs a DeviceRequest with the device key. */
+    public byte[] signedRequest(byte[] device, long endpoint, TreeMap<Long, CborValue> payload) throws IOException {
+        byte[] nonce = bytes(call("/v1/challenge", new byte[0]), 0);
+        return signedRequest(device, nonce, endpoint, payload);
+    }
+
+    /** Signs with a given nonce (tests use this to replay one). */
+    public byte[] signedRequest(byte[] device, byte[] nonce, long endpoint, TreeMap<Long, CborValue> payload)
+            throws IOException {
+        byte[] body = DeviceRequest.body(device, nonce, endpoint, new CborValue.Map(payload));
+        try {
+            return Signed.of(body, deviceKey.sign(body)).encoded();
+        } catch (GeneralSecurityException | InvalidMessageException e) {
+            throw new IOException("signing failed", e);
+        }
+    }
+
+    /** POSTs a CBOR body and decodes the CBOR map answer. */
+    public CborValue.Map call(String path, byte[] body) throws IOException {
+        return decode(send(HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .header("Content-Type", "application/cbor")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body))));
+    }
+
+    private byte[] send(HttpRequest.Builder request) throws IOException {
+        HttpResponse<byte[]> r;
+        try {
+            r = http.send(request.timeout(Duration.ofSeconds(30)).build(), HttpResponse.BodyHandlers.ofByteArray());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted", e);
+        }
+        if (r.statusCode() / 100 != 2) {
+            throw new PlatformError(r.statusCode(), r.headers().firstValue("X-OffGridTap-Error").orElse("UNKNOWN"));
+        }
+        return r.body();
+    }
+
+    // ---- decoding ----
+
+    private static CborValue.Map decode(byte[] body) throws IOException {
+        try {
+            CborValue v = Cbor.decode(body);
+            if (v instanceof CborValue.Map) {
+                return (CborValue.Map) v;
+            }
+        } catch (CborException e) {
+            throw new IOException("bad platform answer", e);
+        }
+        throw new IOException("bad platform answer");
+    }
+
+    private static byte[] bytes(CborValue.Map m, long key) throws IOException {
+        CborValue v = m.get(key);
+        if (!(v instanceof CborValue.Bytes)) {
+            throw new IOException("bad platform answer: field " + key);
+        }
+        return ((CborValue.Bytes) v).value();
+    }
+
+    private static long uint(CborValue.Map m, long key) throws IOException {
+        CborValue v = m.get(key);
+        if (!(v instanceof CborValue.Uint)) {
+            throw new IOException("bad platform answer: field " + key);
+        }
+        return ((CborValue.Uint) v).value();
+    }
+
+    private static List<KeyListEntry> keyList(CborValue v) throws IOException {
+        if (!(v instanceof CborValue.Array)) {
+            throw new IOException("bad key list");
+        }
+        List<KeyListEntry> out = new ArrayList<>();
+        for (CborValue item : ((CborValue.Array) v).items()) {
+            if (!(item instanceof CborValue.Map)) {
+                throw new IOException("bad key list");
+            }
+            CborValue.Map k = (CborValue.Map) item;
+            int purpose = (int) uint(k, 2);
+            if (purpose >= Purpose.values().length) {
+                throw new IOException("unknown key purpose");
+            }
+            out.add(new KeyListEntry(bytes(k, 0), bytes(k, 1), Purpose.values()[purpose], uint(k, 3) == 1));
+        }
+        return out;
+    }
+
+    private void requireEnrolled() throws IOException {
+        if (deviceId == null) {
+            throw new IOException("not enrolled");
+        }
+    }
+
+    private static byte[] random(int n) {
+        byte[] b = new byte[n];
+        RANDOM.nextBytes(b);
+        return b;
+    }
+}

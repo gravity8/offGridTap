@@ -21,7 +21,8 @@ public final class KeyListEntry {
         this.revoked = revoked;
     }
 
-    static TrustedKeys toTrustedKeys(List<KeyListEntry> list) throws InvalidKeyException {
+    /** Builds the verifier's key list; rejects any key not on P-256. */
+    public static TrustedKeys toTrustedKeys(List<KeyListEntry> list) throws InvalidKeyException {
         TrustedKeys.Builder b = TrustedKeys.builder();
         for (KeyListEntry e : list) {
             if (e.revoked) {

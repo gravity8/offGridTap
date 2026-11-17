@@ -38,6 +38,7 @@ msg-payment-request     = 3
 msg-log-entry           = 4
 msg-acceptance-record   = 5
 msg-merchant-credential = 6
+msg-device-request      = 7
 
 model-a = 1   ; OffGridTap guarantees (not implemented yet)
 model-b = 2   ; partner lends (not implemented yet)
@@ -180,4 +181,21 @@ acceptance-record-body = {
   5:  id16,                       ; merchant_ref
   6:  id16,                       ; pos_id
   7:  unix-time,                  ; accepted_at (merchant clock)
+}
+
+; ---------------------------------------------------------------------------
+; 8. Device request (phone -> platform API). Signed by the phone's attested device key
+; (not a single-use key). See docs/api.md for each endpoint's payload.
+
+endpoint-enrol         = 1
+endpoint-request-batch = 2
+endpoint-refresh-stamp = 3
+
+device-request-body = {
+  0:  msg-device-request,
+  1:  version,
+  2:  id16,                       ; device_id; all zeros at enrolment (key not registered yet)
+  3:  id16,                       ; nonce from POST /v1/challenge: one use, expires in 5 minutes
+  4:  endpoint-enrol / endpoint-request-batch / endpoint-refresh-stamp,
+  5:  bstr .cbor { * uint => any },  ; payload map for that endpoint
 }

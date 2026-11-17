@@ -1,3 +1,125 @@
+# Phase 2 — Issuing (approved 2026-11-17, local keys + integrity stub; built on `phase-2/issuing`)
+
+Goal: the real OffGridTap backend issues Model C batches. A phone proves its keys are genuine
+single-use hardware keys, the partner places a hold, and only then does the platform certify
+the batch and keep it fresh with stamps.
+
+**Done when:** the simulator's customer phone gets its batch, stamps and trusted keys from the
+running platform over HTTP (instead of `FakePlatform`), backed by a hold placed at a mock partner
+over HTTP, then pays a simulator merchant offline and is accepted. Every rule below has a test.
+Settlement (claims, capture, ledger, timed release) stays in Phase 3.
+
+## Stack
+- **`platform/`**: Spring Boot 4.1.2, Java 21 (backend only; never a dependency of the shipped
+  modules). Depends on `protocol`.
+- **Postgres** with Flyway migrations. Tests use Testcontainers (`postgres:16`) on **Colima**
+  (`colima start` first; `DOCKER_HOST=unix://$HOME/.colima/default/docker.sock`,
+  `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock`).
+- **API bodies are deterministic CBOR** (`application/cbor`), using our own codec. The phone side
+  stays free of JSON libraries and every request is a signed envelope.
+- **`mock-partner/`**: a small separate Spring Boot app playing the bank (hold place, check,
+  capture, release), so the adapter is tested over real HTTP, including partner downtime.
+
+## Rules this phase enforces
+- **Certify only after the partner confirms the hold.** Hold refused or timed out → no
+  certificate. Certificate fails → release the hold.
+- **Hold expiry ≥ batch expiry (7 d) + claim window (7 d) + margin.** I'll use a 2-day margin;
+  it's still an open question in the design.
+- **One open batch per customer**, enforced by a database constraint. Tier B gets half the
+  limit.
+- **Retries never create two holds.** Each batch request carries a client request ID
+  (idempotency key).
+- **Device-signed requests.** At enrolment the phone creates an attested device key (not
+  single-use). Every later request is signed with it and carries a server nonce, used once and
+  valid for 5 minutes, so requests can't be forged or replayed.
+- **Attestation policy:** the chain verifies to Google's root and isn't revoked; the challenge
+  matches; StrongBox (Tier A) or TEE (Tier B); usage limit 1 and per-use device PIN or strong
+  biometric are both **hardware-enforced**; verified boot on and bootloader locked; app package
+  and signing certificate match. Uses Google's `keyattestation` 0.4, behind our own interface.
+- **Simulator mode is sandbox-only.** Software keys have no attestation, so the sandbox can be
+  set to accept them for the simulator. The production configuration refuses it, and sandbox
+  and production use different issuer keys.
+- **Issuer keys:** three keys (batch, stamp, merchant) behind an `IssuerKeys` interface. For
+  now they're local P-256 keys in a **gitignored** file, created on first run. A Cloud KMS
+  implementation (`EC_SIGN_P256_SHA256`) comes later, once Google Cloud access is available.
+  Never committed.
+- **Play Integrity, deferred safely:**
+  - An `IntegrityVerifier` interface, already called by enrolment and by every batch request
+    and stamp refresh. Adding the real Google check later is one new class, with no change to
+    the flow.
+  - The stub returns "passed" **only in sandbox**. It sits in the same startup guard as the
+    attestation bypass: the platform **refuses to start** if the stub (or the simulator
+    attestation mode) is active while production issuer keys are loaded.
+  - Each enrolment stores its **verdict source** (`STUB` for now). When the real check
+    arrives, devices that enrolled without it are found by that column and must re-verify at
+    their next refresh.
+- **Stamps:** the phone asks; the platform re-checks the hold with the partner first and
+  refuses if it lapsed.
+
+## API (v1)
+- `POST /v1/challenge` → nonce
+- `POST /v1/devices` → enrol: device key attestation + partner customer token → device ID
+- `POST /v1/batches` → device-signed: n keys + attestations + amount + request ID → certificate,
+  stamp, trusted keys
+- `POST /v1/batches/{id}/stamp` → device-signed → new stamp
+- `GET /v1/keys` → trusted-key list (public keys only)
+- `POST /v1/admin/merchants` → sandbox only: issue a merchant credential, so the simulator's
+  merchant can trust the real keys (real merchant onboarding is Phase 4)
+
+## Tasks
+- [x] Modules `platform` and `mock-partner`; Testcontainers on Colima working in `gradle check`
+- [x] Schema + migrations: customers, devices (with verdict sources), nonces, batches (one open
+      per customer, unique index), batch_requests (idempotency)
+- [x] `IssuerKeys` (local, gitignored, owner-only file) + `GET /v1/keys`
+- [x] `IntegrityVerifier` interface + sandbox-only stub; verdict source stored per enrolment
+- [x] Startup guard: refuse to start with the integrity stub or simulator attestation mode
+      while production issuer keys are loaded (tested both ways)
+- [x] Nonces and device-signed request verification (`DeviceRequest`, message type 7, added to
+      protocol + CDDL)
+- [x] Attestation verifier + policy. Changed from the plan: Google's library ships no usable
+      sample chains for our properties, so the tests build their own chains (`TestChains`)
+      signed by a test root and run them through the real verifier
+- [x] Enrolment (proof of possession of the device key)
+- [x] `HoldAdapter` interface + HTTP client; mock partner app
+- [x] Batch issuance with idempotency, one-open-batch rule, hold-then-certify, release on failure
+- [x] Stamp endpoint (`POST /v1/batches/stamp`, batch ID in the signed payload)
+- [x] Simulator: `HttpPlatform` + `MockBankClient`; end-to-end payment against the running
+      platform and mock partner (`phoneWithAPlatformBatchPaysAMerchantOffline`)
+- [x] Threat-model rows for P2 updated with their tests
+
+## Review (2026-11-18)
+
+**Built:** `platform` (Spring Boot 4.1.2, Java 21, Postgres/Flyway): challenge, keys, enrolment,
+batch issuance, stamp refresh, sandbox merchant credentials; attestation (Google
+`keyattestation` 0.4 for chain + revocation, our `AttestationPolicy` for the rules); local
+issuer keys; integrity stub with startup guard; HTTP hold adapter. `mock-partner` bank.
+`DeviceRequest` in `protocol`. `HttpPlatform` and `MockBankClient` in `simulator`. API spec in
+`docs/api.md`.
+
+**Verified:** `gradle check` — protocol 156, simulator 15, platform 42 (11 policy, 11 real
+verifier on generated chains, 4 startup guard, 2 issuer keys, 14 integration incl. end-to-end
+payment); 0 failed, 0 skipped. Integration tests run real Postgres 16 in Colima.
+
+**Not done / not verified:**
+- **Real attestation over HTTP** isn't tested end to end: the integration tests run in
+  SIMULATOR mode. The real verifier is tested directly on generated chains, but never with a
+  chain from a real phone. That needs the real-phone experiments.
+- **Google's revocation list** is fetched live in REQUIRED mode; never exercised in tests (the
+  tests inject the list).
+- **phone-core `Platform` interface** creates keys before asking for a challenge; a real phone
+  must get the nonce first (see docs/api.md). Needs an interface change before the SDK.
+- **Hold release on failure** is best effort; a hold we fail to release isn't tracked yet
+  (reconciliation is Phase 3).
+- **Nonces table** is never pruned; add a cleanup job before load testing.
+- **mock-partner** has no tests of its own (exercised through the platform tests).
+- **Not committed.**
+
+## Deferred
+- Cloud KMS and real Play Integrity: when Google Cloud access is available. Use Application
+  Default Credentials then, never service-account key files.
+- Merchant sync, block list, limits: Phase 4. Claims and settlement: Phase 3.
+- Load test: after Phase 3.
+
 # Phase 1 — Phone simulator (approved 2026-11-17; built on branch `phase-1/phone-simulator`)
 
 Goal: software customer and merchant phones that run the whole Model C flow end to end with no

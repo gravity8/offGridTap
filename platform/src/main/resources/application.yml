@@ -1,0 +1,20 @@
+# Sandbox defaults for local development. Production config overrides these and must not use
+# the simulator attestation mode or the integrity stub (the startup guard enforces it).
+spring:
+  application:
+    name: offgridtap-platform
+  datasource:
+    url: jdbc:postgresql://localhost:5432/offgridtap
+  flyway:
+    enabled: true
+
+offgridtap:
+  issuer-keys-file: platform/secrets/issuer-keys.properties
+  attestation: SIMULATOR
+  integrity: STUB
+  partner-base-url: http://localhost:8081
+  app-package: com.offgridtap.demo
+  app-signing-cert-sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  tier-a-limit: 2000000          # ₦20,000
+  keys-per-batch: 5
+  hold-margin-seconds: 172800    # 2 days beyond batch expiry + claim window
