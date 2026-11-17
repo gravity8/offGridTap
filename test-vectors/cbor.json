@@ -1,0 +1,101 @@
+{
+  "protocol_version": 1,
+  "description": "Deterministic CBOR subset. Valid: decode then encode gives identical bytes. Invalid: must be rejected.",
+  "valid": [
+    "00",
+    "17",
+    "1818",
+    "1903e8",
+    "1a000f4240",
+    "1b000000e8d4a51000",
+    "1b7fffffffffffffff",
+    "40",
+    "4401020304",
+    "80",
+    "83010203",
+    "a201020304",
+    "a30001024401020304181882181940"
+  ],
+  "invalid": [
+    {
+      "hex": "1817",
+      "why": "integer not in shortest form"
+    },
+    {
+      "hex": "1900ff",
+      "why": "integer not in shortest form"
+    },
+    {
+      "hex": "1a0000ffff",
+      "why": "integer not in shortest form"
+    },
+    {
+      "hex": "1b00000000ffffffff",
+      "why": "integer not in shortest form"
+    },
+    {
+      "hex": "580101",
+      "why": "length not in shortest form"
+    },
+    {
+      "hex": "a203040102",
+      "why": "map keys out of order"
+    },
+    {
+      "hex": "a201020102",
+      "why": "duplicate map key"
+    },
+    {
+      "hex": "5f4101ff",
+      "why": "indefinite length"
+    },
+    {
+      "hex": "9f01ff",
+      "why": "indefinite length"
+    },
+    {
+      "hex": "bf0102ff",
+      "why": "indefinite length"
+    },
+    {
+      "hex": "20",
+      "why": "negative integer"
+    },
+    {
+      "hex": "6161",
+      "why": "text string"
+    },
+    {
+      "hex": "f93c00",
+      "why": "float"
+    },
+    {
+      "hex": "f5",
+      "why": "simple value"
+    },
+    {
+      "hex": "c240",
+      "why": "tag"
+    },
+    {
+      "hex": "a1410101",
+      "why": "byte-string map key"
+    },
+    {
+      "hex": "1bffffffffffffffff",
+      "why": "integer above 2^63-1"
+    },
+    {
+      "hex": "0000",
+      "why": "trailing bytes"
+    },
+    {
+      "hex": "1903",
+      "why": "truncated"
+    },
+    {
+      "hex": "5affffffff",
+      "why": "length beyond input"
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+# OffGridTap threat model (DRAFT)
+
+**Principle:** design as if every phone, every host app and every merchant might be hostile.
+Security rests on only two things we control:
+
+1. **The phone's secure hardware:** single-use keys, and per-use device PIN/biometric enforced
+   by the hardware.
+2. **Our server-side signing keys**, kept in an HSM or cloud KMS.
+
+Everything else is defence in depth. Nothing an SDK computes is trusted by the merchant or the
+backend unless a hardware key signed it. The merchant re-checks the whole log; the backend
+re-checks everything again. **Never add a "the SDK already checked this" shortcut.**
+
+Each row: the threat, the control that stops it, the test that proves it, and when it's built.
+Phases: P0 protocol, P1 simulator, P2 issuing, P3 settlement, P4 merchant sync, SDK = mobile
+work, Ops = release/process.
+
+## 1. Compromised phone or host app
+
+| Threat | Control | Test | When |
+|---|---|---|---|
+| Rooted phone, Frida hooks change SDK logic at runtime | Merchant and backend verify every signature, hash link and total themselves; nothing unsigned is trusted | Simulator sends logs with forged totals, skipped entries, wrong keys: every one declined (merchant) and rejected (backend) | P0, P1, P3 |
+| Host app (same process) calls SDK internals to sign silently | Every key requires device PIN or strong biometric, hardware-enforced (`setUserAuthenticationParameters(0, AUTH_BIOMETRIC_STRONG \| AUTH_DEVICE_CREDENTIAL)`) | Device test: signing without auth fails; attestation shows auth requirement in hardware-enforced list | SDK, P2 |
+| Backend issues a batch to a key without per-use auth | Attestation verifier rejects keys whose auth requirement or usage limit 1 is not hardware-enforced | Verifier unit tests with attestation chains missing each property | P2 |
+| "What you see is not what you sign": screen shows ₦400, entry signs ₦4,000 | Merchant check 11: entry must name exactly the requested amount, merchant, POS, request ID, nonce. On screen: `filterTouchesWhenObscured` on confirm button; `FLAG_SECURE` on payment screens | Protocol test: entry with amount ≠ request declined. UI test: overlay cannot trigger confirm | P0, SDK |
+| Modified or repackaged app, tampered phone | Key attestation (app identity, verified boot, locked bootloader) plus Play Integrity API at enrolment and every online refresh. Both online-only gates before a batch | Enrolment rejected for wrong package/signing cert, unlocked bootloader, failed integrity verdict | P2 |
+
+## 1b. Protocol abuse
+
+| Threat | Control | Test | When |
+|---|---|---|---|
+| Signature malleability: merchant makes `(r, n−s)` copy of an entry, signs a second acceptance over its hash, claims twice; backend sees "conflict", pays twice from reserve and blocks an innocent phone | Low-S required (signers normalize, decoders reject high-S). Conflict defined by **body bytes**, not envelope bytes | High-S envelope rejected; two envelopes with identical body deduplicated, not flagged as conflict | P0, P3 |
+| Garbage acceptance marks entry ACCEPTED, so it escapes the next void list | Customer verifies acceptance: POS key from tap-1 credential, `entry_hash` = own entry j, IDs match | Acceptance with wrong key, wrong hash or wrong IDs leaves entry PENDING | P0, SDK |
+| Dropped acceptance becomes a torn payment | Merchant re-send rule: identical entry for an accepted request returns the stored acceptance, not counted twice | Re-send after accept returns same acceptance; limit counted once | P0, P1 |
+| One request accepts two entries | Request accepts at most one entry; entries for non-open requests declined | Second entry for same request declined | P0 |
+| Merchant sets phone date back to accept expired batches/stamps | Trusted time: last-sync server time + `elapsedRealtime`; no trusted time after reboot until sync | Changing wall clock doesn't change verdict; after reboot, offline accept refused | P0, SDK |
+| PAY uses the reserved CLOSE key, so the phone can't close | Merchant check 4: PAY `entry_no` < n | PAY at entry n declined | P0 |
+| Revoked merchant still trusted by customer phones (no block list there) | Merchant credentials expire within 30 days; checked in tap 1 | Expired credential refused in tap 1 | P0, P2 |
+| Modified SDK voids accepted entries to push honest merchants into review | Backend pays automatically when the customer's own upload holds a valid acceptance for an entry it voided, and flags the customer; alert on high void rates | Void-with-acceptance claim paid and customer flagged | P3 |
+| Sandbox-signed objects accepted in production | Separate keys and trusted-key lists per environment | Sandbox certificate fails production verification | P0, P2 |
+| Hostile reader or card sends malformed APDUs, splices chunks, or floods data | Strict short-APDU parsing answered with status words; chunks only in order; identical resend is a no-op; different bytes at a used index abort; 16 KiB cap; integrity from whole-message decode and signatures | `NfcTransportTest` | P0, SDK |
+
+## 2. Network and API
+
+| Threat | Control | Test | When |
+|---|---|---|---|
+| Man-in-the-middle on phone ↔ backend | TLS everywhere; public-key pinning with backup pins shipped in every release | Pin rotation drill using a backup pin, without an app update | SDK, Ops |
+| Requests forged from another device after enrolment | Each phone gets an attested **device key** (not a single-use key) and signs its API requests | Backend rejects requests unsigned, or signed by an unknown or blocked device key | P2 |
+| Replayed API requests | Server-issued nonces or timestamps inside signed requests; reject reuse | Replay of a captured request rejected | P2 |
+
+## 3. OffGridTap signing keys (crown jewels)
+
+| Threat | Control | Test | When |
+|---|---|---|---|
+| One key leak compromises everything | **Separate keys per job:** batch certificates, freshness stamps, merchant credentials. Verifiers check the key's purpose, not just its signature | Certificate signed with the stamp key is rejected; and each other pairing | P0, P2 |
+| Leaked batch key lets attackers mint batches | Keys in HSM/KMS, never exported. Key ID in every signed object. Merchant phones download the trusted-key list at each sync, so revocation reaches every merchant within the 12 h sync window | Revoked key ID: merchant declines after next sync; backend rejects at once | P0, P2, P4 |
+| KMS throttles stamp signing | Capacity plan: every active customer needs a stamp every 4 h. Check KMS rate limits and cost at target scale | Load test with the simulator at target customer count | P2 |
+
+## 4. Data and privacy (Nigeria Data Protection Act 2023)
+
+| Threat | Control | Test | When |
+|---|---|---|---|
+| Log on phone read by other apps or from backups | Encrypt at rest with a Keystore-backed AES key | Device test: data unreadable after extracting app storage | SDK |
+| Personal data leaks via logs and crash reports (host apps ship logs to third-party crash tools) | Never log keys, full entries, BVN/NIN, amounts, merchant names. Log error codes only | Lint/test that fails on logging calls with sensitive types; review SDK log output | SDK, all |
+| Backend over-collects | Minimal, pseudonymous data (`customer_ref`, not BVN, in protocol messages) | Schema review | P0, P2 |
+
+## 5. Supply chain
+
+| Threat | Control | Test | When |
+|---|---|---|---|
+| Vulnerable or hijacked dependency | Near-zero dependencies: hand-written CBOR subset; Android's own HTTP and crypto. `protocol` module has **no runtime dependencies** | Build fails if `protocol` gains a runtime dependency | P0, SDK |
+| Hijacked release ships into bank apps | Signed artifacts, SBOM per release, locked-down CI, protected publishing account (hardware 2FA) | Release checklist; signature verification in a sample-app build | Ops |
+
+## 6. Reliability on real phones
+
+| Threat | Control | Test | When |
+|---|---|---|---|
+| Doze and aggressive OEM battery management (Tecno, Infinix, itel, Xiaomi) kill the 4 h refresh | Refresh on app open, on network regained, and opportunistically via WorkManager. Never depend on the schedule | Pilot metric: share of customers whose stamp went stale | SDK, pilot |
+| Buggy Keystore/StrongBox on some brands (silent failures, slow signing, early storage exhaustion) | Device test lab built on phones Nigerians actually carry; block failing models remotely via attestation data | Per-model device test suite (Final Solution Design p. 43) | SDK, P2 |
+| NFC reader times out | Card-emulation handler replies fast; signing and DB writes off the main thread; signing happens between the two taps | Timing measured on real phone pairs | SDK |
+| Two threads sign entry j | Single lock around "build entry → sign → save PENDING" | Concurrency test in simulator and SDK | P1, SDK |
+| Crash loses a signed entry | Save PENDING durably before sending; on-disk state always matches what the hardware consumed | Kill the app at every step of the sign sequence; no signed entry lost, no key reused | P1, SDK |
+| Storage migration loses a PENDING entry | Every migration tested against real data from every previous SDK version | Migration test suite with fixtures per version | SDK |
+
+## 7. Running an SDK in production
+
+| Concern | Control | When |
+|---|---|---|
+| Bad release on phones we can't patch | Semantic versioning; tiny public API; backend enforces minimum SDK version; stop stamps to a bad version (offline use dies within 48 h) | P2, Ops |
+| Host app's R8 breaks the SDK | Ship consumer R8 rules with the AAR | SDK |
+| Dependency version conflicts (e.g. OkHttp) | Bundle no library the host might also use | SDK |
+| Blind to failures across partner apps | Own telemetry: error codes, timings, SDK version, phone model — no personal data | SDK, P2 |
+| Partners guessing at failures | Stable error codes and callbacks, not raw exceptions | SDK |
+| Partner go-live blockers | Third-party pentest and security review, sandbox, sample app, integration docs, incident response process — start early, they take weeks | Ops |

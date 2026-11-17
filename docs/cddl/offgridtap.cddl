@@ -1,0 +1,183 @@
+; OffGridTap protocol messages, version 1. DRAFT.
+;
+; Encoding rules (see CLAUDE.md, "Encoding"):
+; - Deterministic CBOR (RFC 8949 section 4.2.1). Decoders reject anything non-canonical.
+; - Subset only: uint, bstr, array, map with uint keys. No floats, text strings, tags,
+;   negative integers, indefinite lengths or simple values.
+; - Every map key listed for a message is required unless marked "?". Any key not listed
+;   for that message type and version is an error.
+; - Integers above 2^63 - 1 are rejected (Java long).
+; - Times are Unix seconds. Amounts are kobo.
+
+; ---------------------------------------------------------------------------
+; Signed envelope. Every signed message travels and is stored as this array.
+; `body` holds the canonical CBOR bytes of one of the *-body maps below.
+; `sig` is ECDSA P-256 / SHA-256 over the exact `body` bytes as received,
+; in raw r||s form (32 + 32 bytes, big-endian, left-padded).
+; Low-S only: s <= n/2, and 1 <= r, s <= n-1. Signers normalize; decoders reject anything else.
+; The hash of a message is SHA-256 over the stored envelope bytes as received.
+signed = [
+  body: bstr,
+  sig:  bstr .size 64,
+]
+
+; ---------------------------------------------------------------------------
+; Shared types
+
+id16       = bstr .size 16    ; random identifiers
+sha256     = bstr .size 32
+p256-point = bstr .size 65    ; uncompressed: 0x04 || X || Y
+key-id     = bstr .size 8     ; identifies which issuer key signed (for rotation)
+kobo       = uint
+unix-time  = uint
+version    = 1
+
+msg-batch-certificate   = 1
+msg-freshness-stamp     = 2
+msg-payment-request     = 3
+msg-log-entry           = 4
+msg-acceptance-record   = 5
+msg-merchant-credential = 6
+
+model-a = 1   ; OffGridTap guarantees (not implemented yet)
+model-b = 2   ; partner lends (not implemented yet)
+model-c = 3   ; partner holds
+
+tier-a = 1    ; StrongBox
+tier-b = 2    ; TEE
+
+entry-pay   = 1
+entry-close = 2
+
+currency-ngn = 566   ; ISO 4217 numeric
+
+; ---------------------------------------------------------------------------
+; 1. Batch certificate. Signed by an OffGridTap issuer key.
+
+batch-certificate-body = {
+  0:  msg-batch-certificate,
+  1:  version,
+  2:  id16,                       ; batch_id
+  3:  id16,                       ; customer_ref (pseudonymous; one per BVN/NIN)
+  4:  model-a / model-b / model-c,; model
+  5:  tier-a / tier-b,            ; device_tier
+  6:  kobo,                       ; limit L
+  7:  [+ p256-point],             ; public keys pk1..pkn in order; n = length
+  8:  unix-time,                  ; issued_at
+  9:  unix-time,                  ; expires_at (issued_at + 7 days)
+  10: key-id,                     ; issuer_key_id
+  ? 11: bstr .size (1..64),       ; hold_ref: required when model = C, absent otherwise
+  ? 12: unix-time,                ; balance_checked_at: required when model = A, absent otherwise
+}
+
+; ---------------------------------------------------------------------------
+; 2. Freshness stamp. Signed by an OffGridTap issuer key. Issued every 4 hours while
+; the backing (for Model C: the hold) is confirmed. Offline use stops 48 h after stamped_at.
+
+freshness-stamp-body = {
+  0:  msg-freshness-stamp,
+  1:  version,
+  2:  id16,                       ; batch_id
+  3:  unix-time,                  ; stamped_at
+  4:  key-id,                     ; issuer_key_id
+}
+
+; ---------------------------------------------------------------------------
+; 3. Merchant credential. Signed by an OffGridTap issuer key. One per POS device;
+; the POS holds the matching private key and uses it to sign requests and acceptances.
+
+merchant-credential-body = {
+  0:  msg-merchant-credential,
+  1:  version,
+  2:  id16,                       ; merchant_ref
+  3:  id16,                       ; pos_id
+  4:  p256-point,                 ; POS public key
+  5:  bstr .size (1..64),         ; display name, UTF-8 bytes (shown to the customer)
+  6:  unix-time,                  ; issued_at
+  7:  unix-time,                  ; expires_at: at most issued_at + 30 days
+  8:  key-id,                     ; issuer_key_id
+}
+
+; ---------------------------------------------------------------------------
+; 4. Payment request. Tap 1, merchant -> customer. Signed by the POS key.
+; Sent together with the merchant credential so the customer phone can verify it offline.
+
+payment-request-body = {
+  0:  msg-payment-request,
+  1:  version,
+  2:  id16,                       ; merchant_ref
+  3:  id16,                       ; pos_id
+  4:  id16,                       ; request_id
+  5:  kobo,                       ; amount (> 0)
+  6:  currency-ngn,               ; currency
+  7:  id16,                       ; nonce (unique payment number, random per request)
+  8:  unix-time,                  ; created_at (merchant clock)
+}
+
+; Envelopes nested in a bundle are carried as byte strings, so the receiver gets each one's
+; exact bytes to store and hash, without re-encoding anything.
+signed-bytes = bstr .cbor signed
+
+payment-request-message = [
+  credential: signed-bytes,       ; merchant-credential-body
+  request:    signed-bytes,       ; payment-request-body
+]
+
+; ---------------------------------------------------------------------------
+; 5. Log entry. Signed by key j from the certificate, where j = entry_no.
+
+log-entry-body = pay-entry-body / close-entry-body
+
+pay-entry-body = {
+  0:  msg-log-entry,
+  1:  version,
+  2:  id16,                       ; batch_id
+  3:  uint,                       ; entry_no j (1..n)
+  4:  sha256,                     ; prev_hash: hash of entry j-1, or of the certificate when j = 1
+  5:  entry-pay,                  ; entry_type
+  6:  kobo,                       ; amount (> 0)
+  7:  kobo,                       ; running_total
+  8:  [* uint],                   ; void_list: entry numbers, ascending, may be empty
+  9:  unix-time,                  ; time (phone clock; information only, never trusted)
+  10: id16,                       ; merchant_ref
+  11: id16,                       ; pos_id
+  12: id16,                       ; request_id
+  13: id16,                       ; nonce
+}
+
+close-entry-body = {
+  0:  msg-log-entry,
+  1:  version,
+  2:  id16,                       ; batch_id
+  3:  uint,                       ; entry_no j
+  4:  sha256,                     ; prev_hash
+  5:  entry-close,                ; entry_type
+  6:  0,                          ; amount (always 0)
+  7:  kobo,                       ; running_total (final total T)
+  8:  [* uint],                   ; void_list
+  9:  unix-time,                  ; time
+}
+
+; ---------------------------------------------------------------------------
+; 6. Payment bundle. Tap 2, customer -> merchant. Not signed itself; every part is.
+
+payment-bundle = [
+  certificate: signed-bytes,      ; batch-certificate-body
+  stamp:       signed-bytes,      ; freshness-stamp-body (latest)
+  entries:     [+ signed-bytes],  ; log-entry-body, entries 1..j in order
+]
+
+; ---------------------------------------------------------------------------
+; 7. Acceptance record. Merchant -> customer, end of tap 2. Signed by the POS key.
+; It is the claim, whichever phone uploads it.
+
+acceptance-record-body = {
+  0:  msg-acceptance-record,
+  1:  version,
+  2:  sha256,                     ; entry_hash: hash of entry j's stored envelope
+  3:  id16,                       ; batch_id
+  4:  uint,                       ; entry_no
+  5:  id16,                       ; merchant_ref
+  6:  id16,                       ; pos_id
+  7:  unix-time,                  ; accepted_at (merchant clock)
+}

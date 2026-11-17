@@ -1,0 +1,101 @@
+# Phase 0 — Protocol contract
+
+Goal: one Java library (`protocol`) that encodes, hashes, signs and verifies every OffGridTap
+message in deterministic CBOR, plus test vectors any other implementation must reproduce byte
+for byte. Android-compatible (Java 11, no JDK 17+ APIs, no frameworks).
+
+**Done when:** every message type round-trips through the strict decoder; the 12 merchant checks
+pass on valid logs and decline every case in "Protocol tests" (Final Solution Design p. 43);
+test vectors are committed and a test regenerates them identically.
+
+## Decide first (blocks the spec)
+- [x] Build tool: Gradle
+- [x] Signature format on the wire: raw 64-byte `r||s` (encoding rule 4 in CLAUDE.md)
+- [x] Certificate field: `model`, values A, B, C (only C implemented for now)
+- [x] CBOR: in-house encoder + strict decoder for the subset (encoding rule 3)
+
+## 1. Spec — `docs/protocol.md`
+- [x] CDDL schema + integer key table for each message: BatchCertificate, FreshnessStamp,
+      PaymentRequest, LogEntry (PAY/CLOSE), AcceptanceRecord, MerchantCredential
+      (`docs/cddl/offgridtap.cddl`) — reviewed and approved
+- [x] FreshnessStamp contents: batch_id, stamped_at, issuer_key_id
+- [x] What is signed: the exact received bytes of the message body
+- [x] Hash rules: SHA-256 over stored envelope bytes
+- [x] Two-tap NFC exchange — in protocol.md, with customer acceptance verification and
+      merchant request rules; no session encryption in v1 (decided, reason recorded)
+- [x] Chunk framing over APDUs — "NFC transport" in protocol.md: AID, SELECT/PUT/GET, kind and
+      last flag in P1, index in P2, status words, 16 KiB cap, idempotent retries
+
+## 2. Library — `protocol/`
+- [x] Deterministic CBOR encoder + strict decoder for the subset only (uint, bstr, array,
+      int-keyed map); reject wrong key order, long-form ints, indefinite lengths, floats,
+      text, tags, duplicate keys — 46 tests pass (`cbor/CborTest`). Extra-field rejection
+      belongs to the message layer (next item).
+- [x] Message types with encode/decode; decoded messages keep their original bytes
+      (`message/*`: certificate, stamp, credential, request, entry, acceptance, bundles;
+      nested envelopes carried as bstr — CDDL updated)
+- [x] Sign/verify (P-256, `SHA256withECDSA`) with raw `r||s` ↔ DER conversion at the
+      `java.security` boundary; hashing helpers over stored bytes (`crypto/P256`; public keys
+      checked on-curve)
+- [x] The 12 merchant checks + request rules as a pure function returning accept, re-send, or
+      a specific decline reason (`verify/MerchantVerifier`; no I/O, clock passed in)
+- [x] Customer checks: tap-1 request, acceptance record (`verify/CustomerVerifier`)
+- [x] Chunk / reassemble codec and APDU codec (`nfc/Apdu`, `nfc/Chunks`; `NfcTransportTest` 22,
+      `NfcEndToEndTest`: real bundle over GET chunks, verified, acceptance back over PUT)
+
+## 3. Tests and vectors
+- [x] Unit tests per message: round trips keep exact bytes (`MessagesTest`, 16 tests)
+- [x] Broken inputs rejected: unit tests plus committed vectors (`cbor.json` 20 invalid,
+      `invalid-messages.json` 12)
+- [x] One negative test per "merchant must decline" case, each asserting the exact reason
+      (`MerchantVerifierTest` 36, `CustomerVerifierTest` 16)
+- [x] Vector generator with fixed keys → `test-vectors/*.json` (`gradle :protocol:generateVectors`);
+      `VectorsTest` replays the committed files. Changed from the plan: ECDSA signatures are
+      randomized, so regenerating can't reproduce envelopes byte for byte. Instead the test
+      rebuilds every body from its fields and checks exact bytes, verifies every signature and
+      hash, and replays every verdict. Byte-identical regeneration would need RFC 6979
+      deterministic signing in the generator — not worth it unless the SDK team asks.
+
+## 4. Security checklist for Phase 0 (from `docs/threat-model.md`)
+- [x] Trusted-key list type: key ID → public key, purpose (batch / stamp / merchant), revoked
+      (`crypto/TrustedKeys`)
+- [x] Key lookup refuses wrong purpose, revoked and unknown keys (`SignedTest`); the verifier
+      must use it for every OffGridTap signature
+- [x] Merchant check 11 test: entry amount ≠ requested amount is declined ("what you see is
+      what you sign")
+- [x] Build check: `protocol` has no runtime dependencies (`checkNoRuntimeDependencies`, part
+      of `gradle check`)
+- [x] No logging anywhere in `protocol` (it returns decline reasons; callers decide what to log)
+      — checked by grep on 2026-11-17; not enforced by the build
+- [x] Low-S: signing helper normalizes `s`; decoder rejects high-S and `r`/`s` outside
+      `[1, n−1]`; tested with a real signature and its `(r, n−s)` twin (`P256Test`, `SignedTest`)
+- [x] Customer-side acceptance verification function + tests (wrong key, wrong hash, wrong IDs)
+- [x] Merchant request rules: open request, one entry per request, idempotent re-send returns
+      stored acceptance without double-counting (even with full window or stale stamp)
+- [x] Check 4: PAY at entry n declined
+- [x] Tap-1 check: credential lifetime > 30 days rejected at decode; expired credential declined
+- [x] Trusted-time helper: `now` from last-sync server time + monotonic delta; none after reboot
+      (boot count) (`verify/TrustedTime`)
+- [x] Sandbox key list cannot verify production objects, and the reverse (`SignedTest`)
+
+Later phases' security items live in `docs/threat-model.md` with their phase tag; pull them into
+this file when that phase starts.
+
+## Review (2026-11-17)
+
+**Built:** the `protocol` Java library — deterministic CBOR subset, low-S P-256 signing and
+verification, trusted-key list, six message types and the two NFC payloads, the merchant
+verifier (12 checks + request rules), the customer checks (tap 1, acceptance), trusted time,
+and the NFC APDU and chunk codec. Spec in `docs/protocol.md` and `docs/cddl/offgridtap.cddl`;
+threats in `docs/threat-model.md`; vectors in `test-vectors/`.
+
+**Verified:** `gradle :protocol:check` — 156 tests, 0 failed, 0 skipped; no runtime dependencies.
+
+**Not done / not verified:**
+- Nothing has run on Android yet. Java 11 API level is enforced by the compiler, but Android's
+  API 31 surface differs slightly; the first SDK build is the real check.
+- Vectors are not byte-reproducible on regeneration (randomized ECDSA; see above).
+- "No logging" is a grep, not a build rule.
+- Backend settlement checks (dedupe by body, conflicts, voided-entry rules) are specified but
+  belong to Phase 3.
+- No git repository yet.
