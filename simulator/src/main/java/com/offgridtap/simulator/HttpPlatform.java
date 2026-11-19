@@ -2,6 +2,7 @@ package com.offgridtap.simulator;
 
 import com.offgridtap.phone.KeyListEntry;
 import com.offgridtap.phone.Platform;
+import com.offgridtap.phone.SingleUseKeys;
 import com.offgridtap.protocol.cbor.Cbor;
 import com.offgridtap.protocol.cbor.CborException;
 import com.offgridtap.protocol.cbor.CborValue;
@@ -82,19 +83,37 @@ public final class HttpPlatform implements Platform {
 
     // ---- Platform ----
 
-    /** {@code customerRef} is ignored: the platform knows the customer from the enrolled device. */
+    /** A fresh one-time nonce: the keys' attestation challenge and the batch request's nonce. */
     @Override
-    public BatchGrant requestBatch(byte[] customerRef, long amount, List<ECPublicKey> keys) throws IOException {
-        return requestBatchWithId(random(16), amount, keys);
+    public byte[] challenge() throws IOException {
+        return bytes(call("/v1/challenge", new byte[0]), 0);
     }
 
-    /** With an explicit request ID: retrying with the same ID returns the same batch. */
-    public BatchGrant requestBatchWithId(byte[] requestId, long amount, List<ECPublicKey> keys) throws IOException {
+    @Override
+    public BatchGrant requestBatch(byte[] challenge, long amount, List<SingleUseKeys.CreatedKey> keys)
+            throws IOException {
+        return requestBatchWithId(random(16), challenge, amount, keys);
+    }
+
+    /**
+     * With an explicit request ID: retrying with the same ID returns the same batch. A retry
+     * needs a new challenge (each is single use); the platform returns the stored batch before
+     * looking at the keys.
+     */
+    public BatchGrant requestBatchWithId(byte[] requestId, byte[] challenge, long amount,
+            List<SingleUseKeys.CreatedKey> keys) throws IOException {
         requireEnrolled();
         List<CborValue> ks = new ArrayList<>();
-        for (ECPublicKey k : keys) {
+        for (SingleUseKeys.CreatedKey k : keys) {
             TreeMap<Long, CborValue> m = new TreeMap<>();
-            m.put(0L, new CborValue.Bytes(P256.encodePublicKey(k)));
+            m.put(0L, new CborValue.Bytes(P256.encodePublicKey(k.publicKey)));
+            if (!k.attestationChain.isEmpty()) {
+                List<CborValue> chain = new ArrayList<>();
+                for (byte[] der : k.attestationChain) {
+                    chain.add(new CborValue.Bytes(der));
+                }
+                m.put(1L, new CborValue.Array(chain));
+            }
             ks.add(new CborValue.Map(m));
         }
         TreeMap<Long, CborValue> p = new TreeMap<>();
@@ -102,7 +121,7 @@ public final class HttpPlatform implements Platform {
         p.put(1L, new CborValue.Uint(amount));
         p.put(2L, new CborValue.Array(ks));
         p.put(3L, new CborValue.Bytes(new byte[0]));
-        CborValue.Map r = call("/v1/batches", signedRequest(deviceId, DeviceRequest.REQUEST_BATCH, p));
+        CborValue.Map r = call("/v1/batches", signedRequest(deviceId, challenge, DeviceRequest.REQUEST_BATCH, p));
         return new BatchGrant(bytes(r, 0), bytes(r, 1), keyList(r.get(2)));
     }
 
@@ -116,8 +135,28 @@ public final class HttpPlatform implements Platform {
 
     @Override
     public void uploadLog(byte[] bundle, List<byte[]> acceptances) throws IOException {
-        throw new IOException("settlement is not built yet (Phase 3)");
+        lastUpload = uploadLogCounting(bundle, acceptances);
     }
+
+    /** Counts from the platform's answer: accepted, duplicates, refused, conflict (0/1). */
+    public long[] uploadLogCounting(byte[] bundle, List<byte[]> acceptances) throws IOException {
+        requireEnrolled();
+        List<CborValue> accs = new ArrayList<>();
+        for (byte[] a : acceptances) {
+            accs.add(new CborValue.Bytes(a));
+        }
+        TreeMap<Long, CborValue> p = new TreeMap<>();
+        p.put(0L, new CborValue.Bytes(bundle));
+        p.put(1L, new CborValue.Array(accs));
+        return counts(call("/v1/logs", signedRequest(deviceId, DeviceRequest.UPLOAD_LOG, p)));
+    }
+
+    /** The counts from the last {@link #uploadLog} or {@link #uploadClaims}. */
+    public long[] lastUpload() {
+        return lastUpload.clone();
+    }
+
+    private long[] lastUpload = new long[4];
 
     /** Server time and trusted keys from the platform; block list and limits come in Phase 4. */
     @Override
@@ -128,12 +167,34 @@ public final class HttpPlatform implements Platform {
 
     @Override
     public void uploadClaims(List<Claim> claims) throws IOException {
-        throw new IOException("settlement is not built yet (Phase 3)");
+        List<CborValue> items = new ArrayList<>();
+        for (Claim c : claims) {
+            TreeMap<Long, CborValue> m = new TreeMap<>();
+            m.put(0L, new CborValue.Bytes(c.bundle));
+            m.put(1L, new CborValue.Bytes(c.acceptance));
+            items.add(new CborValue.Map(m));
+        }
+        TreeMap<Long, CborValue> body = new TreeMap<>();
+        body.put(0L, new CborValue.Array(items));
+        lastUpload = counts(call("/v1/claims", Cbor.encode(new CborValue.Map(body))));
+    }
+
+    private static long[] counts(CborValue.Map r) throws IOException {
+        return new long[] {uint(r, 0), uint(r, 1), uint(r, 2), uint(r, 3)};
     }
 
     /** Sandbox only: a merchant credential signed by the platform's merchant key. */
     public byte[] provisionMerchant(byte[] merchantRef, byte[] posId, ECPublicKey posKey, String name) throws IOException {
+        return provisionMerchant(merchantRef, posId, posKey, name, null);
+    }
+
+    /** As above, registering {@code settlementAccount} as where payouts go (null: a sandbox default). */
+    public byte[] provisionMerchant(byte[] merchantRef, byte[] posId, ECPublicKey posKey, String name,
+            String settlementAccount) throws IOException {
         TreeMap<Long, CborValue> m = new TreeMap<>();
+        if (settlementAccount != null) {
+            m.put(4L, new CborValue.Bytes(settlementAccount.getBytes(StandardCharsets.UTF_8)));
+        }
         m.put(0L, new CborValue.Bytes(merchantRef));
         m.put(1L, new CborValue.Bytes(posId));
         m.put(2L, new CborValue.Bytes(P256.encodePublicKey(posKey)));

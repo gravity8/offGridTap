@@ -9,8 +9,9 @@ import com.offgridtap.protocol.message.Signed;
 import java.nio.charset.StandardCharsets;
 
 /**
- * {@code sim demo} narrates one Model C payment end to end. {@code sim scenarios} runs every
- * scenario and exits non-zero if any fails.
+ * {@code sim demo} narrates one Model C payment end to end against the in-memory fake platform;
+ * {@code sim demo --live} runs the same story against the real platform and mock bank over HTTP.
+ * {@code sim scenarios} runs every scenario and exits non-zero if any fails.
  */
 public final class Main {
 
@@ -21,13 +22,18 @@ public final class Main {
         String cmd = args.length == 0 ? "demo" : args[0];
         switch (cmd) {
             case "demo":
-                demo();
+                if (java.util.Arrays.asList(args).contains("--live")) {
+                    new LiveDemo(option(args, "--platform", "http://localhost:8080"),
+                            option(args, "--bank", "http://localhost:8081"), System.out).run();
+                } else {
+                    demo();
+                }
                 break;
             case "scenarios":
                 System.exit(scenarios() ? 0 : 1);
                 break;
             default:
-                System.err.println("usage: sim [demo|scenarios]");
+                System.err.println("usage: sim [demo [--live [--platform URL] [--bank URL]] | scenarios]");
                 System.exit(2);
         }
     }
@@ -74,6 +80,15 @@ public final class Main {
                 + naira(600_000) + " at once.");
         balances(sim, c);
         say("Wallet: " + c.wallet.status() + ". Keys deleted. Signatures made: " + c.keys.signatureCount() + ".");
+    }
+
+    private static String option(String[] args, String name, String fallback) {
+        for (int i = 0; i + 1 < args.length; i++) {
+            if (args[i].equals(name)) {
+                return args[i + 1];
+            }
+        }
+        return fallback;
     }
 
     private static boolean scenarios() {

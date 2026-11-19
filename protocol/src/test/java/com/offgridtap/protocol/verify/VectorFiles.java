@@ -35,10 +35,13 @@ import java.util.Map;
 /** Reading and writing the JSON test vectors. Shared by {@link VectorGenerator} and {@link VectorsTest}. */
 final class VectorFiles {
 
+    /** The first nine are the {@link Fixture}'s keys, in its order; "device" signs API requests. */
     static final String[] KEY_NAMES = {
         "batch_issuer", "stamp_issuer", "merchant_issuer", "pos",
         "customer_1", "customer_2", "customer_3", "customer_4", "customer_5",
+        "device",
     };
+    static final int FIXTURE_KEYS = 9;
 
     // serializeNulls: "now": null (no trusted time) must appear in the file, not vanish.
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping()
@@ -135,16 +138,23 @@ final class VectorFiles {
         return root;
     }
 
-    /** Rebuilds key pairs from the local private file plus the committed public file. */
+    /**
+     * Rebuilds key pairs from the local private file plus the committed public file. A key name
+     * added since the files were written gets a fresh key; existing keys are kept.
+     */
     static List<KeyPair> keyPairsFrom(JsonObject privateRoot, JsonObject publicRoot) throws Exception {
         JsonObject scalars = privateRoot.getAsJsonObject("private_scalars");
-        Map<String, ECPublicKey> pubs = publicKeysFrom(publicRoot);
+        JsonObject publics = publicRoot.getAsJsonObject("public_keys");
         ECParameterSpec params = p256Params();
         List<KeyPair> out = new ArrayList<>();
         for (String name : KEY_NAMES) {
+            if (!scalars.has(name) || !publics.has(name)) {
+                out.add(Fixture.newKeyPair());
+                continue;
+            }
             PrivateKey priv = KeyFactory.getInstance("EC").generatePrivate(
                     new ECPrivateKeySpec(new BigInteger(1, bytes(scalars, name)), params));
-            out.add(new KeyPair(pubs.get(name), priv));
+            out.add(new KeyPair(P256.decodePublicKey(bytes(publics, name)), priv));
         }
         return out;
     }

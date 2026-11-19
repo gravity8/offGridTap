@@ -227,6 +227,11 @@ public final class MerchantTerminal {
         return outbox.size();
     }
 
+    /** The claims waiting to be uploaded, oldest first. */
+    public synchronized List<Platform.Claim> claims() {
+        return new ArrayList<>(outbox);
+    }
+
     public synchronized MerchantCredential credential() {
         return credential;
     }

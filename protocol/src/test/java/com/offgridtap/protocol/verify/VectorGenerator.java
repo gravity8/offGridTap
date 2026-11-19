@@ -33,6 +33,7 @@ import com.offgridtap.protocol.message.LogEntry;
 import com.offgridtap.protocol.message.MerchantCredential;
 import com.offgridtap.protocol.message.PaymentBundle;
 import com.offgridtap.protocol.message.PaymentRequest;
+import com.offgridtap.protocol.message.DeviceRequest;
 import com.offgridtap.protocol.message.Signed;
 import com.offgridtap.protocol.nfc.Apdu;
 import com.offgridtap.protocol.nfc.Chunks;
@@ -44,6 +45,7 @@ import java.security.KeyPair;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.TreeMap;
 
 /**
  * Writes the committed test vectors in {@code test-vectors/}. Run with
@@ -58,10 +60,12 @@ import java.util.List;
 public final class VectorGenerator {
 
     private final Fixture f;
+    private final KeyPair device;
     private final File dir;
 
-    private VectorGenerator(Fixture f, File dir) {
+    private VectorGenerator(Fixture f, KeyPair device, File dir) {
         this.f = f;
+        this.device = device;
         this.dir = dir;
     }
 
@@ -73,14 +77,21 @@ public final class VectorGenerator {
         // Private keys live only in a gitignored local file. Without it (fresh checkout), new keys
         // are generated and every vector changes.
         File privateFile = new File(dir, VectorFiles.PRIVATE_KEYS_FILE);
-        List<KeyPair> keys = privateFile.exists()
-                ? VectorFiles.keyPairsFrom(VectorFiles.read(dir, VectorFiles.PRIVATE_KEYS_FILE),
-                        VectorFiles.read(dir, VectorFiles.PUBLIC_KEYS_FILE))
-                : Fixture.randomKeys();
+        List<KeyPair> keys;
+        if (privateFile.exists()) {
+            keys = VectorFiles.keyPairsFrom(VectorFiles.read(dir, VectorFiles.PRIVATE_KEYS_FILE),
+                    VectorFiles.read(dir, VectorFiles.PUBLIC_KEYS_FILE));
+        } else {
+            keys = new ArrayList<>(Fixture.randomKeys());
+            while (keys.size() < VectorFiles.KEY_NAMES.length) {
+                keys.add(Fixture.newKeyPair());
+            }
+        }
         VectorFiles.write(dir, VectorFiles.PRIVATE_KEYS_FILE, VectorFiles.privateKeysJson(keys));
         VectorFiles.write(dir, VectorFiles.PUBLIC_KEYS_FILE, VectorFiles.publicKeysJson(keys));
 
-        VectorGenerator g = new VectorGenerator(new Fixture(keys), dir);
+        VectorGenerator g = new VectorGenerator(new Fixture(keys.subList(0, VectorFiles.FIXTURE_KEYS)),
+                keys.get(VectorFiles.FIXTURE_KEYS), dir);
         g.cbor();
         g.messages();
         g.invalidMessages();
@@ -230,6 +241,21 @@ public final class VectorGenerator {
         acc.addProperty("accepted_at", NOW);
         root.add("acceptance_record", message("pos", acc, acceptance));
 
+        // A stamp-refresh API request, signed by the phone's device key.
+        byte[] deviceId = id(0x70);
+        byte[] nonce = id(0x71);
+        TreeMap<Long, CborValue> payload = new TreeMap<>();
+        payload.put(0L, new CborValue.Bytes(BATCH));
+        byte[] payloadBytes = Cbor.encode(new CborValue.Map(payload));
+        Signed deviceRequest = sign(device, DeviceRequest.body(deviceId, nonce, DeviceRequest.REFRESH_STAMP,
+                new CborValue.Map(payload)));
+        JsonObject dr = new JsonObject();
+        dr.addProperty("device_id", hex(deviceId));
+        dr.addProperty("nonce", hex(nonce));
+        dr.addProperty("endpoint", DeviceRequest.REFRESH_STAMP);
+        dr.addProperty("payload", hex(payloadBytes));
+        root.add("device_request", message("device", dr, deviceRequest));
+
         VectorFiles.write(dir, "messages.json", root);
     }
 
@@ -286,6 +312,17 @@ public final class VectorGenerator {
         addInvalid(cases, "envelope_three_items", "envelope array has 3 items",
                 Cbor.encode(new CborValue.Array(Arrays.<CborValue>asList(new CborValue.Bytes(body),
                         new CborValue.Bytes(raw), new CborValue.Uint(0)))));
+
+        // A device request whose payload is not a CBOR map (an array instead).
+        byte[] badPayload = Cbor.encode(new CborValue.Array(Arrays.<CborValue>asList(new CborValue.Uint(1))));
+        byte[] drBody = cat(new byte[] {(byte) 0xa6}, u0, uint(DeviceRequest.TYPE), u1, u1, uint(2), bstr(id(0x70)),
+                uint(3), bstr(id(0x71)), uint(4), uint(DeviceRequest.REFRESH_STAMP), uint(5), bstr(badPayload));
+        JsonObject badDevice = new JsonObject();
+        badDevice.addProperty("name", "device_request_payload_not_map");
+        badDevice.addProperty("why", "device request payload is an array, not a map");
+        badDevice.addProperty("decode_as", "device_request");
+        badDevice.addProperty("envelope", hex(envelope(drBody, P256.sign(device.getPrivate(), drBody))));
+        cases.add(badDevice);
 
         JsonObject wrongType = new JsonObject();
         wrongType.addProperty("name", "wrong_message_type");

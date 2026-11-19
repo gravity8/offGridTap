@@ -239,6 +239,10 @@ capture = retry, timing only.
 - **No phone wall clock is trusted.** "Now" = server time at last sync + monotonic elapsed time
   (`SystemClock.elapsedRealtime`); after a reboot, sync before accepting offline.
 - **Sandbox and production use separate keys and trusted-key lists.**
+- **SQL time parameters are `Times.sql(instant)` (UTC `OffsetDateTime`), never
+  `java.sql.Timestamp`**, which is sent without a zone and shifts by the server's offset. Due
+  times come from the application clock, not the database's `now()`. Platform tests run in
+  `Africa/Lagos` so a regression shows on any machine.
 - Every threat-model control comes with a test that proves it.
 
 ## Build order (platform first, contract before platform)
@@ -253,7 +257,7 @@ capture = retry, timing only.
   enrolment → batch issuance → freshness stamps → Model C hold adapter against the mock partner.
   Issuer keys are local (gitignored) and Play Integrity is a sandbox-only stub, both behind
   interfaces; Cloud KMS and the real integrity check wait for Google Cloud access.
-- [ ] **Phase 3 — Settlement.** Claims engine (either phone, full log verification, dedupe on
+- [x] **Phase 3 — Settlement.** Claims engine (either phone, full log verification, dedupe on
   `(batch_id, entry_no)`, conflict detection, instruct capture/pay) → ledger → CLOSE with instant
   release → timed release.
 - [ ] **Phase 4 — Merchant sync.** Block list, 12 h sync window, per-merchant offline limits.
@@ -294,7 +298,8 @@ but are never a dependency of a shipped module.
 ```bash
 colima start                              # needed by platform tests (Testcontainers Postgres)
 gradle check                              # all tests + dependency checks
-gradle :simulator:run --args=demo         # narrated Model C payment
+gradle :simulator:run --args=demo         # narrated Model C payment (in-memory fake platform)
+gradle :simulator:run --args="demo --live"  # same story against a running platform (8080) + mock bank (8081)
 gradle :simulator:run --args=scenarios    # every end-to-end and fault scenario
 gradle :protocol:generateVectors          # only when the protocol changes on purpose
 ```
@@ -305,8 +310,8 @@ Testcontainers at `~/.colima/default/docker.sock`. Running the platform itself l
 `platform/src/main/resources/application.yml`, sandbox defaults). Issuer keys are created on
 first run under `platform/secrets/` (gitignored).
 
-`FakePlatform` is a stand-in with no real settlement logic; Phase 3 replaces its settlement
-side. Use the installed `gradle`: the wrapper's first download times out on slow networks.
+`FakePlatform` is an in-memory stand-in with no real settlement logic, kept for fast scenarios;
+real settlement lives in `platform/` and is exercised by `sim demo --live` and `LiveDemoTest`. Use the installed `gradle`: the wrapper's first download times out on slow networks.
 
 ## Workflow
 

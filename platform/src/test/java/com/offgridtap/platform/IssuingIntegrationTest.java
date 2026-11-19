@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.offgridtap.mockpartner.MockPartnerApplication;
 import com.offgridtap.phone.CardService;
 import com.offgridtap.phone.CustomerWallet;
 import com.offgridtap.phone.KeyListEntry;
@@ -14,6 +13,7 @@ import com.offgridtap.phone.MerchantTerminal;
 import com.offgridtap.phone.PhoneResult;
 import com.offgridtap.phone.Platform;
 import com.offgridtap.phone.ReaderSession;
+import com.offgridtap.phone.SingleUseKeys;
 import com.offgridtap.protocol.cbor.CborValue;
 import com.offgridtap.protocol.crypto.P256;
 import com.offgridtap.protocol.crypto.TrustedKeys;
@@ -32,80 +32,25 @@ import com.offgridtap.simulator.Stores;
 import com.offgridtap.simulator.World;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.security.interfaces.ECPublicKey;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.builder.SpringApplicationBuilder;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
-import org.springframework.context.ConfigurableApplicationContext;
-import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * The issuing API end to end: real Postgres (Testcontainers on Colima), the mock bank as a
  * separate app over HTTP, and simulated phones making signed requests. Runs in the sandbox
  * SIMULATOR attestation mode; real attestation is covered by the attestation tests.
  */
-@Testcontainers
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-class IssuingIntegrationTest {
-
-    @Container
-    @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16-alpine");
-
-    static ConfigurableApplicationContext bankApp;
-    static String bankUrl;
-
-    @DynamicPropertySource
-    static void properties(DynamicPropertyRegistry r) throws IOException {
-        // The bank shares this JVM, so it also sees the platform's application.yml. Command-line
-        // arguments outrank that file: the bank gets no Flyway and a harmless datasource.
-        bankApp = new SpringApplicationBuilder(MockPartnerApplication.class).run(
-                "--server.port=0",
-                "--spring.application.name=mock-bank",
-                "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
-                "--spring.datasource.username=" + POSTGRES.getUsername(),
-                "--spring.datasource.password=" + POSTGRES.getPassword(),
-                "--spring.flyway.enabled=false");
-        bankUrl = "http://localhost:" + bankApp.getEnvironment().getProperty("local.server.port");
-        Path keys = Files.createTempDirectory("offgridtap-test").resolve("secrets/issuer-keys.properties");
-        r.add("offgridtap.partner-base-url", () -> bankUrl);
-        r.add("offgridtap.issuer-keys-file", keys::toString);
-    }
-
-    @AfterAll
-    static void stopBank() {
-        if (bankApp != null) {
-            bankApp.close();
-        }
-    }
-
-    @LocalServerPort
-    int port;
-
-    @Autowired
-    JdbcClient db;
+class IssuingIntegrationTest extends PlatformTestSupport {
 
     private static final long TIER_A_LIMIT = 2_000_000;
 
     /** A customer with a bank account and an enrolled simulated phone. */
     private final class Phone {
         final String customerId = "cust-" + UUID.randomUUID();
-        final HttpPlatform platform = new HttpPlatform("http://localhost:" + port);
+        final HttpPlatform platform = new HttpPlatform(platformUrl());
         final MockBankClient bank = new MockBankClient(bankUrl);
         final SoftwareKeys keys = new SoftwareKeys();
 
@@ -114,8 +59,13 @@ class IssuingIntegrationTest {
             platform.enrol(bank.token(customerId));
         }
 
-        List<ECPublicKey> newKeys() throws Exception {
-            return keys.create("batch-" + UUID.randomUUID(), 5);
+        List<SingleUseKeys.CreatedKey> lastKeys;
+
+        /** The real-phone order: get a challenge, create keys attested with it, then request. */
+        Platform.BatchGrant batch(byte[] requestId, long amount) throws Exception {
+            byte[] challenge = platform.challenge();
+            lastKeys = keys.create("batch-" + UUID.randomUUID(), 5, challenge);
+            return platform.requestBatchWithId(requestId, challenge, amount, lastKeys);
         }
     }
 
@@ -126,8 +76,8 @@ class IssuingIntegrationTest {
     @Test
     void enrolledPhoneGetsAHoldBackedModelCBatch() throws Exception {
         Phone phone = new Phone(1_500_000);
-        List<ECPublicKey> keys = phone.newKeys();
-        Platform.BatchGrant g = phone.platform.requestBatchWithId(new byte[16], 1_000_000, keys);
+        Platform.BatchGrant g = phone.batch(new byte[16], 1_000_000);
+        List<SingleUseKeys.CreatedKey> keys = phone.lastKeys;
 
         TrustedKeys trusted = trusted(g.trustedKeys);
         Signed certEnv = Signed.decode(g.certificate);
@@ -137,7 +87,7 @@ class IssuingIntegrationTest {
         assertEquals(1_000_000, cert.limit());
         assertArrayEquals(phone.platform.customerRef(), cert.customerRef());
         for (int i = 0; i < keys.size(); i++) {
-            assertArrayEquals(P256.encodePublicKey(keys.get(i)), P256.encodePublicKey(cert.keys().get(i)));
+            assertArrayEquals(P256.encodePublicKey(keys.get(i).publicKey), P256.encodePublicKey(cert.keys().get(i)));
         }
         Signed stampEnv = Signed.decode(g.stamp);
         FreshnessStamp stamp = FreshnessStamp.decode(stampEnv);
@@ -150,10 +100,9 @@ class IssuingIntegrationTest {
     @Test
     void retryWithSameRequestIdReturnsTheSameBatchAndOneHold() throws Exception {
         Phone phone = new Phone(1_500_000);
-        List<ECPublicKey> keys = phone.newKeys();
         byte[] requestId = "retry-request-01".getBytes(StandardCharsets.US_ASCII);
-        Platform.BatchGrant first = phone.platform.requestBatchWithId(requestId, 1_000_000, keys);
-        Platform.BatchGrant again = phone.platform.requestBatchWithId(requestId, 1_000_000, keys);
+        Platform.BatchGrant first = phone.batch(requestId, 1_000_000);
+        Platform.BatchGrant again = phone.batch(requestId, 1_000_000);
         assertArrayEquals(first.certificate, again.certificate);
         assertEquals(1_000_000, phone.bank.held(phone.customerId));
     }
@@ -161,9 +110,9 @@ class IssuingIntegrationTest {
     @Test
     void secondBatchWhileOneIsOpenIsRefusedWithoutAnotherHold() throws Exception {
         Phone phone = new Phone(5_000_000);
-        phone.platform.requestBatchWithId(new byte[16], 1_000_000, phone.newKeys());
+        phone.batch(new byte[16], 1_000_000);
         HttpPlatform.PlatformError e = assertThrows(HttpPlatform.PlatformError.class,
-                () -> phone.platform.requestBatchWithId(randomId(), 1_000_000, phone.newKeys()));
+                () -> phone.batch(randomId(), 1_000_000));
         assertEquals("BATCH_ALREADY_OPEN", e.code);
         assertEquals(1_000_000, phone.bank.held(phone.customerId));
     }
@@ -171,11 +120,11 @@ class IssuingIntegrationTest {
     @Test
     void limitIsCappedByTierAndByBalance() throws Exception {
         Phone rich = new Phone(10_000_000);
-        Platform.BatchGrant g = rich.platform.requestBatchWithId(randomId(), 9_000_000, rich.newKeys());
+        Platform.BatchGrant g = rich.batch(randomId(), 9_000_000);
         assertEquals(TIER_A_LIMIT, BatchCertificate.decode(Signed.decode(g.certificate)).limit(), "capped at Tier A limit");
 
         Phone poor = new Phone(300_000);
-        Platform.BatchGrant h = poor.platform.requestBatchWithId(randomId(), 1_000_000, poor.newKeys());
+        Platform.BatchGrant h = poor.batch(randomId(), 1_000_000);
         assertEquals(300_000, BatchCertificate.decode(Signed.decode(h.certificate)).limit(), "whole balance held");
     }
 
@@ -183,7 +132,7 @@ class IssuingIntegrationTest {
     void noBalanceMeansNoHoldAndNoBatch() throws Exception {
         Phone phone = new Phone(0);
         HttpPlatform.PlatformError e = assertThrows(HttpPlatform.PlatformError.class,
-                () -> phone.platform.requestBatchWithId(randomId(), 1_000_000, phone.newKeys()));
+                () -> phone.batch(randomId(), 1_000_000));
         assertEquals("PARTNER_REFUSED", e.code);
         assertEquals(0L, openBatches(phone.platform.customerRef()));
     }
@@ -193,18 +142,17 @@ class IssuingIntegrationTest {
     @Test
     void partnerOutageIssuesNothingAndTheRetryWorks() throws Exception {
         Phone phone = new Phone(1_500_000);
-        List<ECPublicKey> keys = phone.newKeys();
         byte[] requestId = randomId();
         phone.bank.outage(true);
         try {
             HttpPlatform.PlatformError e = assertThrows(HttpPlatform.PlatformError.class,
-                    () -> phone.platform.requestBatchWithId(requestId, 1_000_000, keys));
+                    () -> phone.batch(requestId, 1_000_000));
             assertEquals("PARTNER_UNAVAILABLE", e.code);
         } finally {
             phone.bank.outage(false);
         }
         assertEquals(0L, openBatches(phone.platform.customerRef()));
-        assertNotNull(phone.platform.requestBatchWithId(requestId, 1_000_000, keys).certificate);
+        assertNotNull(phone.batch(requestId, 1_000_000).certificate);
     }
 
     // A captured request can't be sent again.
@@ -251,7 +199,7 @@ class IssuingIntegrationTest {
 
     @Test
     void unknownPartnerTokenCannotEnrol() {
-        HttpPlatform platform = new HttpPlatform("http://localhost:" + port);
+        HttpPlatform platform = new HttpPlatform(platformUrl());
         assertEquals("PARTNER_REFUSED", assertThrows(HttpPlatform.PlatformError.class,
                 () -> platform.enrol("tok_forged")).code);
     }
@@ -269,7 +217,7 @@ class IssuingIntegrationTest {
     @Test
     void stampRefreshWorksWhileTheHoldIsIntactAndStopsWhenItIsNot() throws Exception {
         Phone phone = new Phone(1_500_000);
-        Platform.BatchGrant g = phone.platform.requestBatchWithId(randomId(), 1_000_000, phone.newKeys());
+        Platform.BatchGrant g = phone.batch(randomId(), 1_000_000);
         BatchCertificate cert = BatchCertificate.decode(Signed.decode(g.certificate));
         FreshnessStamp s = FreshnessStamp.decode(Signed.decode(phone.platform.refreshStamp(cert.batchId())));
         assertArrayEquals(cert.batchId(), s.batchId());
@@ -281,7 +229,7 @@ class IssuingIntegrationTest {
 
     @Test
     void sandboxIssuesMerchantCredentialsSignedByTheMerchantKey() throws Exception {
-        HttpPlatform platform = new HttpPlatform("http://localhost:" + port);
+        HttpPlatform platform = new HttpPlatform(platformUrl());
         SoftwareSigner pos = new SoftwareSigner();
         Signed env = Signed.decode(platform.provisionMerchant(randomId(), randomId(), pos.publicKey(), "Mama Put"));
         MerchantCredential c = MerchantCredential.decode(env);
@@ -296,12 +244,12 @@ class IssuingIntegrationTest {
         String customerId = "cust-" + UUID.randomUUID();
         MockBankClient bank = new MockBankClient(bankUrl);
         bank.openAccount(customerId, 1_500_000);
-        HttpPlatform platform = new HttpPlatform("http://localhost:" + port);
+        HttpPlatform platform = new HttpPlatform(platformUrl());
         platform.enrol(bank.token(customerId));
 
         World world = new World(java.time.Instant.now().getEpochSecond());
         CustomerWallet wallet = CustomerWallet.open(new Stores.Memory(), new SoftwareKeys(), world.clock());
-        PhoneResult<BatchCertificate> refill = wallet.refill(platform, platform.customerRef(), 1_000_000, 5);
+        PhoneResult<BatchCertificate> refill = wallet.refill(platform, 1_000_000, 5);
         assertTrue(refill.isOk(), "refill from the platform: " + refill);
         assertEquals(1_000_000, bank.held(customerId), "the bank holds the offline money");
 
@@ -322,18 +270,20 @@ class IssuingIntegrationTest {
         assertTrue(wallet.refreshStamp(platform).isOk(), "stamp refresh from the platform");
     }
 
+    // Expired nonces can never be used again, so cleanup removes them and only them.
+    @Test
+    void cleanupDeletesExpiredNoncesOnly() throws Exception {
+        byte[] expired = randomId();
+        db.sql("INSERT INTO nonces (nonce, expires_at) VALUES (?, now() - interval '1 minute')").param(expired).update();
+        byte[] fresh = nonces.issue();
+        assertTrue(nonces.deleteExpired() >= 1);
+        assertEquals(0L, db.sql("SELECT count(*) FROM nonces WHERE nonce = ?").param(expired).query(Long.class).single());
+        assertEquals(1L, db.sql("SELECT count(*) FROM nonces WHERE nonce = ?").param(fresh).query(Long.class).single());
+        assertTrue(nonces.consume(fresh), "an unexpired nonce still works after cleanup");
+    }
+
     private long openBatches(byte[] customerRef) {
         return db.sql("SELECT count(*) FROM batches WHERE customer_ref = ? AND status = 'OPEN'")
                 .param(customerRef).query(Long.class).single();
-    }
-
-    private static byte[] randomId() {
-        UUID u = UUID.randomUUID();
-        byte[] b = new byte[16];
-        for (int i = 0; i < 8; i++) {
-            b[i] = (byte) (u.getMostSignificantBits() >>> (8 * (7 - i)));
-            b[8 + i] = (byte) (u.getLeastSignificantBits() >>> (8 * (7 - i)));
-        }
-        return b;
     }
 }

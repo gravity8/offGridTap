@@ -20,6 +20,7 @@ public final class DeviceRequest {
     public static final long ENROL = 1;
     public static final long REQUEST_BATCH = 2;
     public static final long REFRESH_STAMP = 3;
+    public static final long UPLOAD_LOG = 4;
 
     public static final byte[] NO_DEVICE = new byte[16];
 

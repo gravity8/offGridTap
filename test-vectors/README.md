@@ -10,10 +10,10 @@ them. The Java library replays them in `VectorsTest`.
 
 | File | What an implementation must do |
 |---|---|
-| `public-keys.json` | Load the test public keys (uncompressed P-256) and the three issuer key IDs. |
+| `public-keys.json` | Load the test public keys (uncompressed P-256; `device` signs API requests) and the three issuer key IDs. |
 | `cbor.json` | `valid`: decode, re-encode, get identical bytes. `invalid`: reject (20 cases: non-shortest forms, wrong key order, duplicates, indefinite lengths, floats, text, tags, negatives, truncation). |
-| `messages.json` | For each of the 7 messages: build the body from `fields` and get exactly `body`; decode `envelope`; verify its signature with `signer`; SHA-256 of `envelope` equals `hash`. Key names in `signer` and `fields` (e.g. `"customer_1"`) refer to `public-keys.json`. |
-| `invalid-messages.json` | Decode each `envelope` as `decode_as` and reject it (12 cases: encoding defects inside a correctly signed body, DER and high-S signatures, wrong envelope shape, wrong message type). |
+| `messages.json` | For each of the 8 messages (including `device_request`, the signed API request): build the body from `fields` and get exactly `body`; decode `envelope`; verify its signature with `signer`; SHA-256 of `envelope` equals `hash`. Key names in `signer` and `fields` (e.g. `"customer_1"`) refer to `public-keys.json`. |
+| `invalid-messages.json` | Decode each `envelope` as `decode_as` and reject it (13 cases: a device request whose payload is not a map, encoding defects inside a correctly signed body, DER and high-S signatures, wrong envelope shape, wrong message type). |
 | `merchant-verdicts.json` | Build the merchant context from `context`, run the merchant checks on `bundle`, and get `expected`: `ACCEPT`, `RESEND`, or `DECLINE` with `reason` (35 cases: every check, the request rules, the re-send rule). |
 | `customer-verdicts.json` | `tap1`: verify `message` and get `expected` (8 cases). `acceptance`: verify `acceptance` against `credential` and `own_entry` (4 cases). |
 | `nfc.json` | Build the listed APDUs byte for byte; split `message` at `chunk_size` into exactly `chunks`; reassemble `get_answers` back into `message`. |

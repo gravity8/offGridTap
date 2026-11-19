@@ -13,7 +13,13 @@ public final class HttpHoldAdapter implements HoldAdapter {
     private record PlaceHold(String customerId, long amount, long expiresAt, String idempotencyKey) {
     }
 
-    private record Amount(long amount, String merchantAccount) {
+    private record Amount(long amount, String releaseId) {
+    }
+
+    private record CaptureRequest(long amount, String captureId) {
+    }
+
+    private record PayoutRequest(String payoutId, long amount, String account) {
     }
 
     private record TokenCheck(String token) {
@@ -48,9 +54,62 @@ public final class HttpHoldAdapter implements HoldAdapter {
     }
 
     @Override
-    public Hold release(String holdRef, long amount) throws PartnerRefused, PartnerUnavailable {
-        return call(() -> http.post().uri("/holds/{ref}/release", holdRef).body(new Amount(amount, null))
-                .retrieve().body(Hold.class));
+    public java.util.List<Hold> holdsPlacedBefore(long placedBefore) throws PartnerUnavailable {
+        try {
+            Hold[] holds = call(() -> http.get().uri("/holds?placedBefore={t}", placedBefore).retrieve()
+                    .body(Hold[].class));
+            return java.util.List.of(holds);
+        } catch (PartnerRefused e) {
+            throw new PartnerUnavailable("hold listing refused", e);
+        }
+    }
+
+    @Override
+    public Release release(String holdRef, long amount, String releaseId) throws PartnerRefused, PartnerUnavailable {
+        return call(() -> http.post().uri("/holds/{ref}/release", holdRef).body(new Amount(amount, releaseId))
+                .retrieve().body(Release.class));
+    }
+
+    @Override
+    public java.util.Optional<Release> releaseStatus(String releaseId) throws PartnerUnavailable {
+        try {
+            return java.util.Optional.of(call(() -> http.get().uri("/releases/{id}", releaseId).retrieve()
+                    .body(Release.class)));
+        } catch (PartnerRefused e) {
+            return java.util.Optional.empty();
+        }
+    }
+
+    @Override
+    public Capture capture(String holdRef, long amount, String captureId) throws PartnerRefused, PartnerUnavailable {
+        return call(() -> http.post().uri("/holds/{ref}/capture", holdRef).body(new CaptureRequest(amount, captureId))
+                .retrieve().body(Capture.class));
+    }
+
+    @Override
+    public java.util.Optional<Capture> captureStatus(String captureId) throws PartnerUnavailable {
+        try {
+            return java.util.Optional.of(call(() -> http.get().uri("/captures/{id}", captureId).retrieve()
+                    .body(Capture.class)));
+        } catch (PartnerRefused e) {
+            return java.util.Optional.empty();
+        }
+    }
+
+    @Override
+    public Payout payout(String payoutId, long amount, String account) throws PartnerRefused, PartnerUnavailable {
+        return call(() -> http.post().uri("/payouts").body(new PayoutRequest(payoutId, amount, account))
+                .retrieve().body(Payout.class));
+    }
+
+    @Override
+    public java.util.Optional<Payout> payoutStatus(String payoutId) throws PartnerUnavailable {
+        try {
+            return java.util.Optional.of(call(() -> http.get().uri("/payouts/{id}", payoutId).retrieve()
+                    .body(Payout.class)));
+        } catch (PartnerRefused e) {
+            return java.util.Optional.empty();
+        }
     }
 
     private interface Call<T> {

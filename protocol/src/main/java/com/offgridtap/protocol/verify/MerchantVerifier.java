@@ -126,75 +126,10 @@ public final class MerchantVerifier {
             return Result.declined(Reason.BLOCKED);
         }
 
-        int n = cert.keyCount();
-        if (entries.size() > n) {
-            return Result.declined(Reason.ENTRY_NUMBERING);
-        }
-        long total = 0;
-        boolean closed = false;
-        for (int i = 0; i < entries.size(); i++) {
-            LogEntry e = entries.get(i);
-            long expectedNo = i + 1;
-
-            // 4. Numbered 1..j with no gaps, same batch, key n kept for CLOSE.
-            if (e.entryNo() != expectedNo) {
-                return Result.declined(Reason.ENTRY_NUMBERING);
-            }
-            if (!Arrays.equals(e.batchId(), cert.batchId())) {
-                return Result.declined(Reason.ENTRY_BATCH_MISMATCH);
-            }
-            if (e.kind() == LogEntry.Kind.PAY && e.entryNo() >= n) {
-                return Result.declined(Reason.PAY_USES_CLOSE_KEY);
-            }
-
-            // 5. Entry i signed by key i.
-            if (!e.envelope().isSignedBy(cert.keys().get(i))) {
-                return Result.declined(Reason.ENTRY_SIGNATURE);
-            }
-
-            // 6. Hash chain: entry 1 links to the certificate, entry i to entry i-1.
-            byte[] expectedPrev = i == 0
-                    ? cert.envelope().hash()
-                    : entries.get(i - 1).envelope().hash();
-            if (!Arrays.equals(e.prevHash(), expectedPrev)) {
-                return Result.declined(Reason.HASH_LINK);
-            }
-
-            // 7. Nothing after a CLOSE.
-            if (closed) {
-                return Result.declined(Reason.ENTRY_AFTER_CLOSE);
-            }
-            closed = e.kind() == LogEntry.Kind.CLOSE;
-
-            // 8. Amounts and running totals.
-            boolean amountOk = e.kind() == LogEntry.Kind.PAY ? e.amount() > 0 : e.amount() == 0;
-            if (!amountOk) {
-                return Result.declined(Reason.AMOUNT_INVALID);
-            }
-            try {
-                total = Math.addExact(total, e.amount());
-            } catch (ArithmeticException overflow) {
-                return Result.declined(Reason.RUNNING_TOTAL_MISMATCH);
-            }
-            if (e.runningTotal() != total) {
-                return Result.declined(Reason.RUNNING_TOTAL_MISMATCH);
-            }
-
-            // 9. Never above L.
-            if (total > cert.limit()) {
-                return Result.declined(Reason.OVER_LIMIT);
-            }
-
-            // 10. Void list: earlier entries only, ascending, no duplicates. (It changes no total
-            // by construction: totals are checked above without it. Whether a voided entry was
-            // ever accepted is a backend check.)
-            long previous = 0;
-            for (long v : e.voidList()) {
-                if (v <= previous || v >= e.entryNo()) {
-                    return Result.declined(Reason.VOID_LIST_INVALID);
-                }
-                previous = v;
-            }
+        // 4–10. The log itself: numbering, signatures, hash chain, CLOSE, totals, cap, void lists.
+        Reason logProblem = LogChecks.verify(cert, entries);
+        if (logProblem != null) {
+            return Result.declined(logProblem);
         }
 
         // 11. Entry j is a payment for an open request of this merchant, exactly as requested.

@@ -62,6 +62,11 @@ public final class CustomerWallet {
         public EntryStatus status() {
             return status;
         }
+
+        /** The merchant's acceptance record for this entry, or null if none is held. */
+        public byte[] acceptanceBytes() {
+            return acceptance == null ? null : acceptance.encoded();
+        }
     }
 
     /** The payment request from tap 1, and the entry signed for it once approved. */
@@ -111,23 +116,34 @@ public final class CustomerWallet {
     // ---- refill ----
 
     /**
-     * Online: creates n single-use keys and asks the platform for a Model C batch backed by a
-     * hold of {@code amount}. Checks the certificate really is for these keys before using it.
+     * Online: gets a challenge, creates n single-use keys attested with it, and asks the
+     * platform for a Model C batch backed by a hold of {@code amount}. Checks the certificate
+     * really is for these keys before using it.
      */
-    public synchronized PhoneResult<BatchCertificate> refill(Platform platform, byte[] customerRef, long amount, int n) {
+    public synchronized PhoneResult<BatchCertificate> refill(Platform platform, long amount, int n) {
         if (status != Status.NONE) {
             return PhoneResult.failed(errorFor(status));
         }
-        String alias = "batch-" + hex(randomBytes(8));
-        List<ECPublicKey> pubs;
+        byte[] challenge;
         try {
-            pubs = keys.create(alias, n);
+            challenge = platform.challenge();
+        } catch (IOException e) {
+            return PhoneResult.failed(PhoneResult.Error.NETWORK);
+        }
+        String alias = "batch-" + hex(randomBytes(8));
+        List<SingleUseKeys.CreatedKey> created;
+        try {
+            created = keys.create(alias, n, challenge);
         } catch (SingleUseKeys.KeyStoreFailure e) {
             return PhoneResult.failed(PhoneResult.Error.KEY_STORE);
         }
+        List<ECPublicKey> pubs = new ArrayList<>();
+        for (SingleUseKeys.CreatedKey k : created) {
+            pubs.add(k.publicKey);
+        }
         Platform.BatchGrant grant;
         try {
-            grant = platform.requestBatch(customerRef, amount, pubs);
+            grant = platform.requestBatch(challenge, amount, created);
         } catch (IOException e) {
             keys.delete(alias);
             return PhoneResult.failed(PhoneResult.Error.NETWORK);
@@ -378,6 +394,18 @@ public final class CustomerWallet {
 
     public synchronized BatchCertificate certificate() {
         return cert;
+    }
+
+    /** The whole log as a bundle (certificate, stamp, every entry), or null if there are no entries. */
+    public synchronized byte[] logBundle() {
+        if (entries == null || entries.isEmpty()) {
+            return null;
+        }
+        List<Signed> log = new ArrayList<>();
+        for (EntryRecord e : entries) {
+            log.add(e.envelope);
+        }
+        return PaymentBundle.encode(certEnvelope, stamp, log);
     }
 
     // ---- internals ----

@@ -11,6 +11,7 @@ import com.offgridtap.protocol.crypto.TrustedKeys.Purpose;
 import com.offgridtap.protocol.message.MerchantCredential;
 import java.security.InvalidKeyException;
 import java.time.Clock;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -29,14 +30,16 @@ public class IssuingController {
     private final BatchService batches;
     private final IssuerKeys issuer;
     private final Clock clock;
+    private final JdbcClient db;
 
     public IssuingController(Nonces nonces, EnrolmentService enrolment, BatchService batches, IssuerKeys issuer,
-            Clock clock) {
+            Clock clock, JdbcClient db) {
         this.nonces = nonces;
         this.enrolment = enrolment;
         this.batches = batches;
         this.issuer = issuer;
         this.clock = clock;
+        this.db = db;
     }
 
     @PostMapping("/challenge")
@@ -75,11 +78,23 @@ public class IssuingController {
         }
         CborValue.Map m = CborMaps.decode(body);
         long now = clock.instant().getEpochSecond();
+        byte[] merchantRef = CborMaps.bytes(m, 0, 16, 16);
+        byte[] posId = CborMaps.bytes(m, 1, 16, 16);
+        byte[] posKey = CborMaps.bytes(m, 2, 65, 65);
+        byte[] account = CborMaps.bytesOrNull(m, 4, 1, 64);
         try {
-            byte[] credential = issuer.sign(Purpose.MERCHANT, MerchantCredential.body(
-                    CborMaps.bytes(m, 0, 16, 16), CborMaps.bytes(m, 1, 16, 16),
-                    P256.decodePublicKey(CborMaps.bytes(m, 2, 65, 65)), CborMaps.bytes(m, 3, 1, 64),
+            byte[] credential = issuer.sign(Purpose.MERCHANT, MerchantCredential.body(merchantRef, posId,
+                    P256.decodePublicKey(posKey), CborMaps.bytes(m, 3, 1, 64),
                     now, now + MerchantCredential.MAX_LIFETIME_SECONDS, issuer.keyId(Purpose.MERCHANT))).encoded();
+            // Register the POS key: acceptances count only if signed by a registered key, and
+            // payouts go to this registered account, never one named in an upload.
+            db.sql("INSERT INTO merchants (merchant_ref, pos_id, pos_key, settlement_account) VALUES (?, ?, ?, ?)"
+                            + " ON CONFLICT (merchant_ref, pos_id) DO UPDATE SET pos_key = EXCLUDED.pos_key,"
+                            + " revoked = false")
+                    .params(merchantRef, posId, posKey, account == null
+                            ? "sandbox-" + java.util.HexFormat.of().formatHex(merchantRef)
+                            : new String(account, java.nio.charset.StandardCharsets.UTF_8))
+                    .update();
             return CborMaps.builder().bytes(0, credential).encode();
         } catch (InvalidKeyException e) {
             throw ApiException.badRequest("MALFORMED");

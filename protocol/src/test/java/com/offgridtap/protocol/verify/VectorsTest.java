@@ -13,7 +13,9 @@ import com.google.gson.JsonObject;
 import com.offgridtap.protocol.cbor.Cbor;
 import com.offgridtap.protocol.cbor.CborException;
 import com.offgridtap.protocol.message.AcceptanceRecord;
+import com.offgridtap.protocol.cbor.CborValue;
 import com.offgridtap.protocol.message.BatchCertificate;
+import com.offgridtap.protocol.message.DeviceRequest;
 import com.offgridtap.protocol.message.FreshnessStamp;
 import com.offgridtap.protocol.message.InvalidMessageException;
 import com.offgridtap.protocol.message.LogEntry;
@@ -213,6 +215,13 @@ class VectorsTest {
                 return AcceptanceRecord.body(bytes(f, "entry_hash"), bytes(f, "batch_id"),
                         f.get("entry_no").getAsLong(), bytes(f, "merchant_ref"), bytes(f, "pos_id"),
                         f.get("accepted_at").getAsLong());
+            case "device_request":
+                try {
+                    return DeviceRequest.body(bytes(f, "device_id"), bytes(f, "nonce"), f.get("endpoint").getAsLong(),
+                            (CborValue.Map) Cbor.decode(bytes(f, "payload")));
+                } catch (CborException e) {
+                    throw new IllegalArgumentException("bad payload in vector", e);
+                }
             default:
                 throw new IllegalArgumentException("unknown message " + type);
         }
@@ -238,6 +247,9 @@ class VectorsTest {
                 break;
             case "acceptance_record":
                 AcceptanceRecord.decode(s);
+                break;
+            case "device_request":
+                DeviceRequest.decode(s);
                 break;
             default:
                 throw new IllegalArgumentException("unknown message " + type);

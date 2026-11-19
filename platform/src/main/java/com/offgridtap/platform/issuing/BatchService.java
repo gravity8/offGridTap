@@ -1,5 +1,7 @@
 package com.offgridtap.platform.issuing;
 
+import com.offgridtap.platform.api.Times;
+
 import com.offgridtap.platform.PlatformProperties;
 import com.offgridtap.platform.api.ApiException;
 import com.offgridtap.platform.api.CborMaps;
@@ -10,6 +12,7 @@ import com.offgridtap.platform.attest.AttestationPolicy;
 import com.offgridtap.platform.attest.AttestationVerifier;
 import com.offgridtap.platform.integrity.IntegrityVerifier;
 import com.offgridtap.platform.keys.IssuerKeys;
+import com.offgridtap.platform.ledger.Ledger;
 import com.offgridtap.platform.partner.HoldAdapter;
 import com.offgridtap.protocol.cbor.CborValue;
 import com.offgridtap.protocol.crypto.TrustedKeys.Purpose;
@@ -30,6 +33,7 @@ import java.util.Optional;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Issues Model C batches and keeps them fresh.
@@ -52,9 +56,12 @@ public class BatchService {
     private final JdbcClient db;
     private final Clock clock;
     private final PlatformProperties props;
+    private final Ledger ledger;
+    private final TransactionTemplate tx;
 
     public BatchService(DeviceRequests requests, AttestationVerifier attestation, IntegrityVerifier integrity,
-            HoldAdapter partner, IssuerKeys issuer, JdbcClient db, Clock clock, PlatformProperties props) {
+            HoldAdapter partner, IssuerKeys issuer, JdbcClient db, Clock clock, PlatformProperties props,
+            Ledger ledger, TransactionTemplate tx) {
         this.requests = requests;
         this.attestation = attestation;
         this.integrity = integrity;
@@ -63,6 +70,8 @@ public class BatchService {
         this.db = db;
         this.clock = clock;
         this.props = props;
+        this.ledger = ledger;
+        this.tx = tx;
     }
 
     // ---- issuing ----
@@ -183,11 +192,23 @@ public class BatchService {
                     tier == AttestationPolicy.Tier.A ? BatchCertificate.Tier.A : BatchCertificate.Tier.B,
                     hold.outstanding(), keys, now, batchExpiry, issuer.keyId(Purpose.BATCH),
                     hold.ref().getBytes(StandardCharsets.US_ASCII)));
-            db.sql("INSERT INTO batches (batch_id, customer_ref, device_id, limit_kobo, hold_ref, status, certificate,"
-                            + " issued_at, expires_at) VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?, ?)")
-                    .params(batchId, v.customerRef(), v.deviceId(), hold.outstanding(), hold.ref(), cert.encoded(),
-                            Timestamp.from(clock.instant()), Timestamp.from(java.time.Instant.ofEpochSecond(batchExpiry)))
-                    .update();
+            long limit = hold.outstanding();
+            String holdRef = hold.ref();
+            long holdExpiresAt = hold.expiresAt();
+            // The batch row and the ledger posting of the confirmed hold commit together.
+            tx.executeWithoutResult(s -> {
+                db.sql("INSERT INTO batches (batch_id, customer_ref, device_id, limit_kobo, hold_ref, status, certificate,"
+                                + " issued_at, expires_at, hold_expires_at, last_stamp_at)"
+                                + " VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?)")
+                        .params(batchId, v.customerRef(), v.deviceId(), limit, holdRef, cert.encoded(),
+                                Times.sql(clock.instant()), Times.sql(java.time.Instant.ofEpochSecond(batchExpiry)),
+                                Times.sql(java.time.Instant.ofEpochSecond(holdExpiresAt)),
+                                Times.sql(java.time.Instant.ofEpochSecond(now)))
+                        .update();
+                ledger.post("hold:" + HexFormat.of().formatHex(batchId), "HOLD_PLACED",
+                        Ledger.move(Ledger.Account.PARTNER_SETTLEMENT, Ledger.PARTNER,
+                                Ledger.Account.CUSTOMER_HOLD, HexFormat.of().formatHex(batchId), limit));
+            });
         } catch (DuplicateKeyException e) {
             releaseQuietly(hold);
             throw ApiException.conflict("BATCH_ALREADY_OPEN");
@@ -235,6 +256,13 @@ public class BatchService {
                 || hold.expiresAt() < batchExpiry + PlatformProperties.CLAIM_WINDOW_SECONDS) {
             throw ApiException.conflict("HOLD_NOT_ACTIVE");
         }
+        // Record the stamp time before signing, and only while the batch is still open: a batch
+        // blocked meanwhile (timed release, conflict) gets no stamp, so its release time holds.
+        int stamped = db.sql("UPDATE batches SET last_stamp_at = ? WHERE batch_id = ? AND status = 'OPEN'")
+                .params(Times.sql(java.time.Instant.ofEpochSecond(now)), batchId).update();
+        if (stamped != 1) {
+            throw ApiException.notFound("NO_SUCH_BATCH");
+        }
         Signed stamp = issuer.sign(Purpose.STAMP, FreshnessStamp.body(batchId, now, issuer.keyId(Purpose.STAMP)));
         return CborMaps.builder().bytes(0, stamp.encoded()).encode();
     }
@@ -250,7 +278,7 @@ public class BatchService {
     private void releaseQuietly(HoldAdapter.Hold hold) {
         try {
             if (hold.outstanding() > 0) {
-                partner.release(hold.ref(), hold.outstanding());
+                partner.release(hold.ref(), hold.outstanding(), "unissued-" + hold.ref());
             }
         } catch (HoldAdapter.PartnerRefused | HoldAdapter.PartnerUnavailable e) {
             // Reconciliation picks it up; never block the error response on it.

@@ -190,12 +190,13 @@ acceptance-record-body = {
 endpoint-enrol         = 1
 endpoint-request-batch = 2
 endpoint-refresh-stamp = 3
+endpoint-upload-log    = 4
 
 device-request-body = {
   0:  msg-device-request,
   1:  version,
   2:  id16,                       ; device_id; all zeros at enrolment (key not registered yet)
   3:  id16,                       ; nonce from POST /v1/challenge: one use, expires in 5 minutes
-  4:  endpoint-enrol / endpoint-request-batch / endpoint-refresh-stamp,
+  4:  endpoint-enrol / endpoint-request-batch / endpoint-refresh-stamp / endpoint-upload-log,
   5:  bstr .cbor { * uint => any },  ; payload map for that endpoint
 }

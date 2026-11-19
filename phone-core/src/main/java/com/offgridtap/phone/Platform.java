@@ -1,7 +1,6 @@
 package com.offgridtap.phone;
 
 import java.io.IOException;
-import java.security.interfaces.ECPublicKey;
 import java.util.List;
 
 /**
@@ -52,10 +51,16 @@ public interface Platform {
     }
 
     /**
-     * Customer: asks for a Model C batch backed by a hold of {@code amount} kobo, for these
-     * freshly created single-use keys (with their attestation, Phase 2).
+     * A one-time challenge from the platform. Get it <b>before</b> creating keys: the new keys are
+     * attested with it, and the batch request must use the same challenge.
      */
-    BatchGrant requestBatch(byte[] customerRef, long amount, List<ECPublicKey> keys) throws IOException;
+    byte[] challenge() throws IOException;
+
+    /**
+     * Customer: asks for a Model C batch backed by a hold of {@code amount} kobo, for keys just
+     * created with {@code challenge}. The platform knows the customer from the enrolled device.
+     */
+    BatchGrant requestBatch(byte[] challenge, long amount, List<SingleUseKeys.CreatedKey> keys) throws IOException;
 
     /** Customer: a new freshness stamp, if the hold still backs the batch. */
     byte[] refreshStamp(byte[] batchId) throws IOException;

@@ -42,6 +42,36 @@ public final class MockBankClient {
         post("/dev/outage/" + down, "");
     }
 
+    /** Outage of one operation: "capture" or "payout". */
+    public void outage(String op, boolean down) throws IOException {
+        post("/dev/outage/" + op + "/" + down, "");
+    }
+
+    /** The bank performs the operation but its answer is lost. */
+    public void loseResponse(String op, boolean on) throws IOException {
+        post("/dev/lose-response/" + op + "/" + on, "");
+    }
+
+    public long paidTo(String account) throws IOException {
+        if (!account.matches("[A-Za-z0-9-]+")) {
+            throw new IllegalArgumentException("bad account");
+        }
+        return Long.parseLong(field(get("/dev/paid/" + account), "paid"));
+    }
+
+    public long captured(String holdRef) throws IOException {
+        if (!holdRef.matches("[A-Za-z0-9-]+")) {
+            throw new IllegalArgumentException("bad hold ref");
+        }
+        return Long.parseLong(field(get("/dev/holds/" + holdRef + "/captured"), "captured"));
+    }
+
+    /** Places a hold directly at the bank, as if issuing placed it and then failed. Returns its ref. */
+    public String placeHold(String customerId, long amount, long expiresAt, String idempotencyKey) throws IOException {
+        return field(post("/holds", "{\"customerId\":\"" + safe(customerId) + "\",\"amount\":" + amount
+                + ",\"expiresAt\":" + expiresAt + ",\"idempotencyKey\":\"" + safe(idempotencyKey) + "\"}"), "ref");
+    }
+
     /** As if the bank itself released part of a hold (e.g. an account freeze or a bank-side error). */
     public void releaseHold(String holdRef, long amount) throws IOException {
         if (!holdRef.matches("[A-Za-z0-9-]+")) {

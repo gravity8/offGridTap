@@ -8,6 +8,7 @@ import java.security.KeyPairGenerator;
 import java.security.interfaces.ECPublicKey;
 import java.security.spec.ECGenParameterSpec;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,21 +24,22 @@ public final class SoftwareKeys implements SingleUseKeys {
     private final Map<String, boolean[]> used = new HashMap<>();
     private int signatures;
 
+    /** Software keys have no attestation: the chain is empty and the challenge is not used. */
     @Override
-    public synchronized List<ECPublicKey> create(String alias, int n) throws KeyStoreFailure {
+    public synchronized List<CreatedKey> create(String alias, int n, byte[] challenge) throws KeyStoreFailure {
         try {
             KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
             g.initialize(new ECGenParameterSpec("secp256r1"));
             List<KeyPair> kps = new ArrayList<>();
-            List<ECPublicKey> pubs = new ArrayList<>();
+            List<CreatedKey> created = new ArrayList<>();
             for (int i = 0; i < n; i++) {
                 KeyPair kp = g.generateKeyPair();
                 kps.add(kp);
-                pubs.add((ECPublicKey) kp.getPublic());
+                created.add(new CreatedKey((ECPublicKey) kp.getPublic(), Collections.<byte[]>emptyList()));
             }
             batches.put(alias, kps);
             used.put(alias, new boolean[n]);
-            return pubs;
+            return created;
         } catch (GeneralSecurityException e) {
             throw new KeyStoreFailure("key creation failed", e);
         }

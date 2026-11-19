@@ -35,6 +35,9 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 tasks.withType<Test>().configureEach {
+    // Not UTC on purpose: a time-zone bug in SQL parameters only shows when the JVM's zone
+    // differs from the database's. Lagos is also where this runs.
+    systemProperty("user.timezone", "Africa/Lagos")
     // Testcontainers on Colima (see CLAUDE.md).
     val colimaSocket = file("${System.getProperty("user.home")}/.colima/default/docker.sock")
     if (System.getenv("DOCKER_HOST") == null && colimaSocket.exists()) {

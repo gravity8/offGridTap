@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /** JSON API of the mock bank. The {@code /dev} endpoints exist only for tests and the simulator. */
@@ -17,7 +18,13 @@ public class BankController {
     public record PlaceHold(String customerId, long amount, long expiresAt, String idempotencyKey) {
     }
 
-    public record Amount(long amount, String merchantAccount) {
+    public record Amount(long amount, String releaseId) {
+    }
+
+    public record CaptureRequest(long amount, String captureId) {
+    }
+
+    public record PayoutRequest(String payoutId, long amount, String account) {
     }
 
     public record TokenCheck(String token) {
@@ -37,19 +44,47 @@ public class BankController {
         return bank.placeHold(r.customerId(), r.amount(), r.expiresAt(), r.idempotencyKey());
     }
 
+    /** Reconciliation: every hold placed before {@code placedBefore} (Unix seconds). */
+    @GetMapping("/holds")
+    public java.util.List<Bank.Hold> list(@RequestParam long placedBefore) {
+        return bank.holdsPlacedBefore(placedBefore);
+    }
+
     @GetMapping("/holds/{ref}")
     public Bank.Hold get(@PathVariable String ref) {
         return bank.hold(ref);
     }
 
+    /** Partial capture: the rest of the hold stays in place. Idempotent by captureId. */
     @PostMapping("/holds/{ref}/capture")
-    public Bank.Hold capture(@PathVariable String ref, @RequestBody Amount r) {
-        return bank.capture(ref, r.amount(), r.merchantAccount());
+    public Bank.Capture capture(@PathVariable String ref, @RequestBody CaptureRequest r) {
+        return bank.capture(ref, r.amount(), r.captureId());
     }
 
+    @GetMapping("/captures/{id}")
+    public Bank.Capture captureStatus(@PathVariable String id) {
+        return bank.captureStatus(id);
+    }
+
+    @PostMapping("/payouts")
+    public Bank.Payout payout(@RequestBody PayoutRequest r) {
+        return bank.payout(r.payoutId(), r.amount(), r.account());
+    }
+
+    @GetMapping("/payouts/{id}")
+    public Bank.Payout payoutStatus(@PathVariable String id) {
+        return bank.payoutStatus(id);
+    }
+
+    /** With a releaseId: idempotent, and its status can be looked up. Without: a bank-side release. */
     @PostMapping("/holds/{ref}/release")
-    public Bank.Hold release(@PathVariable String ref, @RequestBody Amount r) {
-        return bank.release(ref, r.amount());
+    public Object release(@PathVariable String ref, @RequestBody Amount r) {
+        return r.releaseId() == null ? bank.release(ref, r.amount()) : bank.release(ref, r.amount(), r.releaseId());
+    }
+
+    @GetMapping("/releases/{id}")
+    public Bank.Release releaseStatus(@PathVariable String id) {
+        return bank.releaseStatus(id);
     }
 
     @PostMapping("/customer-tokens/verify")
@@ -77,6 +112,26 @@ public class BankController {
     @PostMapping("/dev/outage/{down}")
     public void outage(@PathVariable boolean down) {
         bank.setDown(down);
+    }
+
+    @PostMapping("/dev/outage/{op}/{down}")
+    public void outage(@PathVariable String op, @PathVariable boolean down) {
+        bank.setDown(op, down);
+    }
+
+    @PostMapping("/dev/lose-response/{op}/{on}")
+    public void loseResponse(@PathVariable String op, @PathVariable boolean on) {
+        bank.setLoseResponse(op, on);
+    }
+
+    @GetMapping("/dev/paid/{account}")
+    public Map<String, Long> paid(@PathVariable String account) {
+        return Map.of("paid", bank.paidTo(account));
+    }
+
+    @GetMapping("/dev/holds/{ref}/captured")
+    public Map<String, Long> captured(@PathVariable String ref) {
+        return Map.of("captured", bank.capturedTotal(ref));
     }
 
     @ExceptionHandler(Bank.Refused.class)

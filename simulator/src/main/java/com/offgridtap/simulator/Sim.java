@@ -26,11 +26,13 @@ public final class Sim {
         public final SoftwareKeys keys = new SoftwareKeys();
         public final Stores.Memory store = new Stores.Memory();
         public final World.Phone clock = world.clock();
+        /** The platform as this customer's enrolled phone sees it. */
+        public final com.offgridtap.phone.Platform platform = Sim.this.platform.forCustomer(ref);
         public CustomerWallet wallet;
         public CardService card;
 
         Customer(long balance) throws IOException {
-            platform.openAccount(ref, balance);
+            Sim.this.platform.openAccount(ref, balance);
             reopen(store);
         }
 
@@ -41,7 +43,7 @@ public final class Sim {
         }
 
         public PhoneResult<?> keepOfflineReady(long amount) {
-            return wallet.refill(platform, ref, amount, KEYS_PER_BATCH);
+            return wallet.refill(platform, amount, KEYS_PER_BATCH);
         }
     }
 

@@ -2,6 +2,7 @@ package com.offgridtap.simulator;
 
 import com.offgridtap.phone.KeyListEntry;
 import com.offgridtap.phone.Platform;
+import com.offgridtap.phone.SingleUseKeys;
 import com.offgridtap.protocol.crypto.P256;
 import com.offgridtap.protocol.crypto.TrustedKeys.Purpose;
 import com.offgridtap.protocol.message.AcceptanceRecord;
@@ -130,10 +131,68 @@ public final class FakePlatform implements Platform {
         return new ArrayList<>(conflicts);
     }
 
+    /**
+     * The platform as one customer's enrolled phone sees it: the real platform knows the customer
+     * from the device, so batch requests carry no customer reference.
+     */
+    public Platform forCustomer(byte[] customerRef) {
+        byte[] ref = customerRef.clone();
+        FakePlatform outer = this;
+        return new Platform() {
+            @Override
+            public byte[] challenge() throws IOException {
+                return outer.challenge();
+            }
+
+            @Override
+            public BatchGrant requestBatch(byte[] challenge, long amount, List<SingleUseKeys.CreatedKey> keys)
+                    throws IOException {
+                List<ECPublicKey> pubs = new ArrayList<>();
+                for (SingleUseKeys.CreatedKey k : keys) {
+                    pubs.add(k.publicKey);
+                }
+                return outer.issueBatch(ref, amount, pubs);
+            }
+
+            @Override
+            public byte[] refreshStamp(byte[] batchId) throws IOException {
+                return outer.refreshStamp(batchId);
+            }
+
+            @Override
+            public void uploadLog(byte[] bundle, List<byte[]> acceptances) throws IOException {
+                outer.uploadLog(bundle, acceptances);
+            }
+
+            @Override
+            public MerchantSync merchantSync(byte[] merchantRef, byte[] posId) throws IOException {
+                return outer.merchantSync(merchantRef, posId);
+            }
+
+            @Override
+            public void uploadClaims(List<Claim> claims) throws IOException {
+                outer.uploadClaims(claims);
+            }
+        };
+    }
+
     // ---- Platform ----
 
+    /** The fake doesn't check challenges: simulator keys have no attestation. */
     @Override
-    public synchronized BatchGrant requestBatch(byte[] customerRef, long amount, List<ECPublicKey> keys)
+    public synchronized byte[] challenge() throws IOException {
+        requireOnline();
+        return random(16);
+    }
+
+    /** Batches are requested through {@link #forCustomer}, which knows whose phone is asking. */
+    @Override
+    public BatchGrant requestBatch(byte[] challenge, long amount, List<SingleUseKeys.CreatedKey> keys)
+            throws IOException {
+        throw new IOException("not enrolled: use forCustomer(customerRef)");
+    }
+
+    private synchronized BatchGrant issueBatch(byte[] customerRef, long amount, List<ECPublicKey> keys)
             throws IOException {
         requireOnline();
         Account a = account(customerRef);

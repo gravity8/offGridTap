@@ -7,19 +7,10 @@ import com.offgridtap.phone.PhoneResult;
 import com.offgridtap.phone.ReaderSession.Tap1Outcome;
 import com.offgridtap.phone.ReaderSession.Tap2Outcome;
 import com.offgridtap.phone.ReaderSession.Tap2Result;
-import com.offgridtap.phone.SingleUseKeys;
-import com.offgridtap.protocol.crypto.P256;
 import com.offgridtap.protocol.verify.Reason;
-import java.security.GeneralSecurityException;
-import java.security.KeyPair;
-import java.security.KeyPairGenerator;
-import java.security.interfaces.ECPublicKey;
-import java.security.spec.ECGenParameterSpec;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -365,12 +356,12 @@ public final class Scenarios {
     private static void brokenHardwareConflict() throws Exception {
         Sim sim = new Sim();
         Sim.Customer c = sim.customer(BALANCE);
-        BrokenKeys broken = new BrokenKeys();
+        DoubleSigningKeys broken = new DoubleSigningKeys();
         c.wallet = CustomerWallet.open(c.store, broken, c.clock);
         c.card = new com.offgridtap.phone.CardService(c.wallet);
         Sim.Merchant a = sim.merchant("Stall A");
         Sim.Merchant b = sim.merchant("Stall B");
-        check(c.wallet.refill(sim.platform, c.ref, OFFLINE, Sim.KEYS_PER_BATCH).isOk(), "batch");
+        check(c.wallet.refill(c.platform, OFFLINE, Sim.KEYS_PER_BATCH).isOk(), "batch");
         byte[] before = c.store.load();
         check(Sim.pay(a, c, 900_000).outcome == Tap2Outcome.PAID, "stall A accepts entry 1");
         c.store.save(before);
@@ -385,44 +376,6 @@ public final class Scenarios {
     }
 
     // ---- helpers ----
-
-    /** Keys that sign as often as asked: what broken Keystore hardware would look like. */
-    private static final class BrokenKeys implements SingleUseKeys {
-        private final Map<String, List<KeyPair>> batches = new HashMap<>();
-
-        @Override
-        public List<ECPublicKey> create(String alias, int n) throws KeyStoreFailure {
-            try {
-                KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
-                g.initialize(new ECGenParameterSpec("secp256r1"));
-                List<KeyPair> kps = new ArrayList<>();
-                List<ECPublicKey> pubs = new ArrayList<>();
-                for (int i = 0; i < n; i++) {
-                    KeyPair kp = g.generateKeyPair();
-                    kps.add(kp);
-                    pubs.add((ECPublicKey) kp.getPublic());
-                }
-                batches.put(alias, kps);
-                return pubs;
-            } catch (GeneralSecurityException e) {
-                throw new KeyStoreFailure("create", e);
-            }
-        }
-
-        @Override
-        public byte[] sign(String alias, int index, byte[] body) throws KeyStoreFailure {
-            try {
-                return P256.sign(batches.get(alias).get(index - 1).getPrivate(), body);
-            } catch (GeneralSecurityException e) {
-                throw new KeyStoreFailure("sign", e);
-            }
-        }
-
-        @Override
-        public void delete(String alias) {
-            batches.remove(alias);
-        }
-    }
 
     private interface Body {
         void run() throws Exception;

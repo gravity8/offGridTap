@@ -1,6 +1,8 @@
 package com.offgridtap.phone;
 
 import java.security.interfaces.ECPublicKey;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -10,8 +12,24 @@ import java.util.List;
  */
 public interface SingleUseKeys {
 
-    /** Creates {@code n} single-use P-256 keys for a batch and returns their public keys in order. */
-    List<ECPublicKey> create(String alias, int n) throws KeyStoreFailure;
+    /**
+     * Creates {@code n} single-use P-256 keys for a batch, in order, each attested with
+     * {@code challenge} ({@code setAttestationChallenge} on Android). The challenge must come
+     * from the platform first ({@link Platform#challenge}), so the platform can tell these keys
+     * were made for this request and not replayed from an earlier one.
+     */
+    List<CreatedKey> create(String alias, int n, byte[] challenge) throws KeyStoreFailure;
+
+    /** A new key and its attestation chain (DER, leaf first; empty for software keys). */
+    final class CreatedKey {
+        public final ECPublicKey publicKey;
+        public final List<byte[]> attestationChain;
+
+        public CreatedKey(ECPublicKey publicKey, List<byte[]> attestationChain) {
+            this.publicKey = publicKey;
+            this.attestationChain = Collections.unmodifiableList(new ArrayList<>(attestationChain));
+        }
+    }
 
     /**
      * Signs {@code body} with key {@code index} (1-based) and returns the raw low-S signature.

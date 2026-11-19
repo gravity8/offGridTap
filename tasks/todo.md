@@ -1,3 +1,231 @@
+# Phase 3 — Settlement (approved 2026-11-18; on `phase-3/settlement`)
+
+Goal: money moves. Claims from either phone are re-verified and captured from the hold, the
+merchant is paid, CLOSE and timed release return the rest, and a double-entry ledger records
+only what the bank confirmed.
+
+**Done when** `sim demo` runs hold → offline payment → claim → capture → payout → CLOSE →
+release against the real platform and mock bank, **and** these tests pass:
+- the bank is down during capture (money is delayed, never lost; capture completes after);
+- the same claim is uploaded from both phones at the same moment (paid once);
+- a conflict injected at an **earlier** position than the claimed entry is detected;
+- a claim arrives after CLOSE;
+- a late claim arrives after a timed release (paid from reserve, customer receivable recorded);
+- a claim arrives after 7 days (manual review, customer not charged automatically);
+- **invariants**, checked after every test: for every batch, captured ≤ L; every ledger
+  transaction balances.
+
+## Decisions (agreed 2026-11-18)
+- **Capture per claim by default; once-at-close as a per-partner option.**
+  - The adapter defines a **partial-capture contract**: "capture X, keep the rest of the hold."
+    Some banks' lien APIs release the remainder on capture, so this is the first question for
+    every real partner.
+  - Once-at-close conflicts with "sync, don't close": merchants would wait until the customer
+    happens to close. For such partners the platform asks the phone to **CLOSE and re-arm at
+    every sync**. Documented in the adapter now; built when such a partner exists.
+- **Ledger: Postgres, double-entry.**
+  - Journal is **append-only**: no UPDATE or DELETE (enforced by a trigger); corrections are
+    new reversing entries.
+  - Every transaction **balances** (debits = credits, integer kobo), checked in the same
+    database transaction that writes it (deferred constraint trigger).
+  - Accounts: customer hold per batch, partner settlement, merchant payable, loss reserve,
+    customer receivable.
+  - **Record what the bank confirmed, not what we asked for.** A capture becomes a ledger
+    entry only when the bank confirms it; until then it is a pending job.
+
+## Claims
+- **Store every entry seen in any upload**, keyed by `(batch_id, entry_no)` with its body
+  hash, and compare at every position, not just the claimed one. Unique constraint plus
+  insert-or-compare also settles the race between simultaneous uploads.
+- **Conflict rule (deterministic):** the first history the platform saw is captured from the
+  hold; a conflicting history is paid from the loss reserve; the device is blocked.
+- **Claim state machine:** validated → capture pending → captured → payout pending → paid,
+  with **payout failed** as its own branch, so a failed payout never looks like a paid
+  merchant. Capture and payout are separate steps even where the mock does both.
+- **Full re-verification** of every upload (signatures, chain, totals, cap, acceptance key):
+  nothing the phone computed is trusted.
+
+## Capture queue
+- **Postgres job table**, workers take jobs with `FOR UPDATE SKIP LOCKED`; no broker.
+- Idempotency key per capture: `(batch_id, entry_no)`.
+- On timeout, **ask the bank for the status before retrying** (same lesson as hold placement).
+- Exponential backoff, a **dead-letter** state, and an **alert when a capture is still pending
+  close to its hold's expiry** (that is how an outage becomes a real loss).
+
+## CLOSE and release
+- CLOSE releases **L − T** (room never used), at once. The rest stays: accepted entries until
+  captured; pending or voided entries until claimed or the claim window ends. **After CLOSE the
+  remaining hold = T − captured.** Written down and tested (off-by-one-entry bugs hide here).
+- **Timed release** (phone lost/away): block the batch, wait 48 h after the last stamp + 12 h,
+  release hold minus claims received.
+- **Late claim after timed release:** paid from the reserve; a **customer receivable** is
+  recorded. Collection belongs to the partner under the partner agreement (Model C has no
+  Mono mandate) and is **explicitly out of scope** for Phase 3.
+
+## Claim window, voids, review
+- 7-day claim window by backend receive time; afterwards unclaimed amounts are released and
+  never charged; a late genuine claim goes to review.
+- Voided-entry rules from `docs/protocol.md` (review; auto-pay and flag the customer when its
+  own upload holds a valid acceptance for an entry it voided; void-rate alert).
+- **Review cases:** a table with OPEN / APPROVED / REJECTED and an admin endpoint to resolve
+  them. No UI.
+
+## Reconciliation
+- Mock bank gains: list holds and captures, partial capture, idempotency keys on capture,
+  simulated payout failures, outage switches per operation.
+- A scheduled job compares the bank's view with the ledger: retries failed releases (the
+  Phase 2 gap) and alerts on any mismatch.
+
+## Order (each step tested before the next)
+1. [x] **Phase 2 gaps first** (done 2026-11-18):
+   - [x] Challenge **before** keys: `Platform.challenge()`; `SingleUseKeys.create(alias, n,
+     challenge)` returns each key with its attestation chain; `Platform.requestBatch(challenge,
+     amount, keys)` sends the chains; `CustomerWallet.refill(platform, amount, n)` follows that
+     order. `FakePlatform.forCustomer(ref)` replaces the dropped customer argument.
+   - [x] `DeviceRequest` test vectors: `messages.json` `device_request` (signed by a new
+     `device` test key; existing keys unchanged) and one invalid case (payload not a map).
+   - [x] Nonce cleanup: `Nonces.deleteExpired()` every 10 minutes; tested.
+   - Verified: `gradle check` 214 tests (protocol 156, simulator 15, platform 43), 14 scenarios.
+2. [x] **Ledger schema and claim state machine** (done 2026-11-18; migration `V2`):
+   - [x] Journal (`ledger_transactions` + `ledger_lines`), append-only by trigger (UPDATE,
+     DELETE, TRUNCATE refused), balanced by a deferred constraint trigger at commit; one posting
+     per reference (idempotent). `Ledger.post` / `move` / `balance`.
+   - [x] Accounts: `CUSTOMER_HOLD` (per batch), `PARTNER_SETTLEMENT`, `MERCHANT_PAYABLE`,
+     `LOSS_RESERVE`, `CUSTOMER_RECEIVABLE`. Positive = debit; each posting moves money.
+   - [x] `claims` keyed by (batch, entry, history: a conflicting history gets its own row),
+     `paid_from` HOLD | RESERVE. Transitions enforced in Postgres and Java, compare-and-set,
+     every change in append-only `claim_events`. Money facts immutable. Added `CAPTURE_DEAD`
+     (dead letter) and `REVIEW` / `REJECTED` states.
+   - [x] `Invariants`: every transaction balances; captured ≤ L per batch; no hold below zero.
+   - Found by the tests: the immutability check sat after the "state unchanged" shortcut, so
+     `UPDATE claims SET amount = …` would have passed. Fixed.
+   - Verified: `gradle check` 224 tests (protocol 156, simulator 15, platform 53).
+3. [x] **Claims engine** (done 2026-11-18; migration `V3`):
+   - [x] `LogChecks` (checks 4–10) extracted from `MerchantVerifier` into `protocol`; the
+     merchant phone and the backend now run the same code. All protocol tests and vectors
+     unchanged.
+   - [x] `POST /v1/logs` (customer, `DeviceRequest` endpoint 4 `UPLOAD_LOG`, own batch only) and
+     `POST /v1/claims` (merchant, unsigned: acceptances are self-proving).
+   - [x] Certificate must equal the issued bytes; full log re-verified; acceptance signed by a
+     registered, unrevoked POS key (`merchants` registry, filled by the sandbox admin call);
+     revoked key → REVIEW.
+   - [x] Every entry stored in `log_entries` by (batch, position, body hash); lineage rule
+     (first seen = history 1 = hold; anything else = reserve); conflicts recorded, batch
+     BLOCKED, device blocked.
+   - [x] Claims insert-or-nothing: duplicates and races make one claim.
+   - [x] `HttpPlatform.uploadLog` / `uploadClaims`; `CustomerWallet.logBundle()`,
+     `MerchantTerminal.claims()`; `DoubleSigningKeys` public in the simulator.
+   - [x] Tests: `ClaimsIntegrationTest` (8), shared `PlatformTestSupport` with one Postgres
+     container for the whole run (per-class containers broke the cached Spring context).
+   - Verified: `gradle check` 232 tests (protocol 156, simulator 15, platform 61), 14 scenarios.
+   - Not yet: voided-entry rules and the claim window (step 6); claims stay VALIDATED until the
+     capture queue exists (step 4).
+4. [x] **Capture queue + partner adapter** (done 2026-11-18; migration `V4`):
+   - [x] `HoldAdapter`: `capture` (partial: rest of the hold stays), `captureStatus`, `payout`,
+     `payoutStatus`; partial-capture contract and once-at-close note documented on the interface.
+   - [x] Mock bank: capture and payout split, idempotent by our IDs, status lookups, per-operation
+     outage and "did it, answer lost" switches, invalid-account payouts fail, a reserve account
+     with a standing hold (`HOLD-RESERVE`).
+   - [x] `settlement_jobs` + `SettlementWorker`: `FOR UPDATE SKIP LOCKED`, one transaction per
+     job, status-before-retry, exponential backoff, dead letter (`CAPTURE_DEAD` /
+     `PAYOUT_STUCK`), `HOLD_EXPIRY_RISK` alert. `alerts` table (recorded + logged).
+   - [x] Ledger postings only on bank confirmation: `HOLD_PLACED` (with the batch row, one DB
+     transaction), `CAPTURE` (hold or reserve → merchant payable), `PAYOUT` (merchant payable →
+     partner). Failed payout posts nothing; money stays in merchant payable.
+   - [x] Validated claims are queued for capture in the same transaction that creates them.
+   - Found and fixed: every SQL time parameter used `java.sql.Timestamp`, sent without a zone,
+     so times shifted by the JVM's UTC offset (it also affected Phase 2's nonce expiry). Now
+     `Times.sql` (UTC `OffsetDateTime`); job due times use the application clock; platform tests
+     run in `Africa/Lagos` so it can't hide on a UTC machine.
+   - Verified: `gradle check` 240 tests (protocol 156, simulator 15, platform 69: 8 new
+     settlement tests), 14 scenarios.
+5. [x] **CLOSE** (done 2026-11-18; migration `V5`):
+   - [x] Releases idempotent at the bank (`releaseId`) with a status lookup; Phase 2's
+     release-on-failure uses it too.
+   - [x] A log ending in CLOSE on the first history closes an OPEN batch (`closed_total`,
+     `closed_at`) and queues `hold_releases` for L − T; blocked batches and repeat CLOSEs release
+     nothing. Worker posts `RELEASE` (hold → partner) only on bank confirmation; backoff, dead
+     letter, `RELEASE_DEAD` alert.
+   - [x] Tests (`CloseIntegrationTest`, 6): L − T released while T stays held; remaining hold =
+     T − captured with a pending entry; CLOSE twice releases once; lost release answer releases
+     once; re-arm after close; blocked batch releases nothing.
+   - Learned: the customer's CLOSE upload carries its acceptances, so the claim is usually
+     already delivered; a merchant's claim after CLOSE is then a duplicate. A claim for an
+     entry the CLOSE voided needs the review rule (step 6).
+   - Verified: `gradle check` 246 tests (protocol 156, simulator 15, platform 75), 14 scenarios.
+6. [x] **Claim window, voided entries, review cases** (done 2026-11-18; migration `V6`):
+   - [x] `voided_entries` from first-history void lists. Merchant claim on a voided entry →
+     `REVIEW` (`VOIDED`); customer's own upload with the acceptance → paid + `customer_flags`
+     (`VOIDED_BUT_ACCEPTED`). Void after the claim → `VOIDED_AFTER_CLAIM`; `VOID_RATE` at
+     `void-alert-threshold` (3) voids per customer in 30 days.
+   - [x] Claim window = 7 days after `min(closed_at, expires_at)`, platform clock. Late claim →
+     `REVIEW` (`LATE`), paid from the reserve if approved (customer never charged: no receivable,
+     unlike the timed release in step 7).
+   - [x] `review_cases` (OPEN/APPROVED/REJECTED), one per `REVIEW` claim incl. `REVOKED_POS`;
+     `Reviews.resolve`; sandbox-only `POST /v1/admin/reviews/{caseId}`; a decision is final.
+   - [x] Worker `closeWindows`: releases held − releases in flight (pending or dead) − uncaptured
+     first-history claims as a `WINDOW` release; marks `window_closed_at`; OPEN → CLOSED;
+     `HELD_AFTER_WINDOW` alert if money stays for claims in flight. Blocked batches skipped
+     (step 7).
+   - [x] Tests (`WindowAndReviewIntegrationTest`, 7). Tests end the window by moving the batch's
+     `expires_at` 8 days back rather than swapping the platform clock in a shared Spring context.
+   - Found and fixed: `listOfRows` returns `java.sql.Timestamp` for `TIMESTAMPTZ`; the engine now
+     asks Postgres for epoch seconds instead of casting.
+   - Known limit: money kept at window end for a claim later rejected or dead stays held until
+     the bank hold expires (alert raised; reconciliation in step 8 can pick it up).
+   - Verified: `gradle check` 253 tests (protocol 156, simulator 15, platform 82), 14 scenarios.
+7. [x] **Timed release** (done 2026-11-18; migration `V7`):
+   - [x] `batches.last_stamp_at` (set at issue and on every refresh, only while OPEN),
+     `release_requested_at`, `timed_release_at`; `customer_receivables`.
+   - [x] `POST /v1/batches/release` `{0: partner token}`: blocks the customer's open batch,
+     idempotent, answers batch ID and due time (last stamp + 60 h).
+   - [x] Worker `runTimedReleases`: blocked batches (requested or conflict) 60 h after the last
+     stamp; same remainder rule as the window (shared `releaseRemainder`), `TIMED` release,
+     `HELD_AFTER_TIMED` alert.
+   - [x] Later first-history claims: reserve + receivable row; ledger `RECEIVABLE` (partner
+     settlement → customer receivable) when the reserve capture is confirmed. The reserve account
+     keeps mirroring the bank. Late (after-window) claims stay review-only, no receivable.
+   - [x] Uploads now take the batch row lock (`FOR NO KEY UPDATE`), as do the window and
+     timed-release jobs, so a claim can't land between "count what's owed" and "release".
+   - [x] Tests (`TimedReleaseIntegrationTest`, 5). Time is passed to the worker; no clock swap.
+   - Verified: `gradle check` 258 tests (protocol 156, simulator 15, platform 87), 14 scenarios.
+   - Not done: merchants learn of the block only at Phase 4 (block list in merchant sync);
+     until then the 48 h stamp limit is what stops offline use. Race between upload and release
+     jobs is prevented by the lock but not race-tested.
+8. [x] **Reconciliation + live demo** (done 2026-11-19; no migration):
+   - [x] Adapter `holdsPlacedBefore`; mock bank `GET /holds?placedBefore=` and `placedAt` on holds;
+     `MockBankClient.placeHold`.
+   - [x] `Reconciliation` (hourly, worker-gated): orphan holds released (`orphan-<ref>`, 1 h
+     grace, the Phase 2 gap); dead-by-outage releases requeued; bank vs ledger per batch
+     (amount, captured, released), `RECON_MISMATCH` alert, no auto-correction; batches with work
+     in flight skipped.
+   - [x] `sim demo --live [--platform URL] [--bank URL]` (`LiveDemo`): hold → offline payment →
+     claim → capture → payout → CLOSE → release over HTTP against the real platform + mock bank.
+   - [x] Tests: `ReconciliationIntegrationTest` (3), `LiveDemoTest` (runs the live demo against
+     the Testcontainers platform; a test thread plays the scheduled worker).
+   - Not run: the live demo against a locally started platform. The local Postgres asks for a
+     password, which I did not enter. To run it: create the `offgridtap` database, start the mock
+     bank on 8081 and the platform on 8080, then `gradle :simulator:run --args="demo --live"`.
+   - Verified: `gradle check` 262 tests (protocol 156, simulator 15, platform 91), 14 scenarios,
+     offline `sim demo`.
+
+## Phase 3 done criteria (all passing)
+| Criterion | Test |
+|---|---|
+| Bank down during capture | `SettlementIntegrationTest.bankDownDuringCaptureDelaysButDoesNotLose` |
+| Same claim from both phones at once | `ClaimsIntegrationTest.simultaneousUploadsOfTheSameClaimMakeExactlyOne` |
+| Conflict at an earlier position | `ClaimsIntegrationTest.conflictAtAnEarlierUnclaimedPositionIsDetected` |
+| Claim after CLOSE | `CloseIntegrationTest.closeReleasesUnusedRoomAndTStaysHeldUntilCaptured` (merchant upload after CLOSE: duplicate, paid once) |
+| Late claim after timed release | `TimedReleaseIntegrationTest.lateClaimAfterTimedReleaseIsPaidFromTheReserveAndRecordedAsOwed` |
+| Claim after 7 days | `WindowAndReviewIntegrationTest.windowReleasesUnclaimedMoneyAndALateClaimIsReviewedAndPaidFromTheReserve` |
+| Invariants: captured ≤ L, every transaction balances, hold ≥ 0 | `LedgerAndClaimsTest` + `invariants.violations()` after every settlement test |
+| Full Model C demo from simulators | `LiveDemoTest` (`sim demo --live`) |
+
+## Out of scope
+- Collecting customer receivables (partner's job under the partner agreement).
+- Once-at-close partners (documented in the adapter, built when one exists).
+- Alert delivery (alerts are recorded and logged as codes; paging/notifications later).
+
 # Phase 2 — Issuing (approved 2026-11-17, local keys + integrity stub; built on `phase-2/issuing`)
 
 Goal: the real OffGridTap backend issues Model C batches. A phone proves its keys are genuine
@@ -106,11 +334,11 @@ payment); 0 failed, 0 skipped. Integration tests run real Postgres 16 in Colima.
   chain from a real phone. That needs the real-phone experiments.
 - **Google's revocation list** is fetched live in REQUIRED mode; never exercised in tests (the
   tests inject the list).
-- **phone-core `Platform` interface** creates keys before asking for a challenge; a real phone
-  must get the nonce first (see docs/api.md). Needs an interface change before the SDK.
+- ~~**phone-core `Platform` interface** creates keys before asking for a challenge~~ — fixed in
+  Phase 3 step 1.
 - **Hold release on failure** is best effort; a hold we fail to release isn't tracked yet
   (reconciliation is Phase 3).
-- **Nonces table** is never pruned; add a cleanup job before load testing.
+- ~~**Nonces table** is never pruned~~ — cleanup job added in Phase 3 step 1.
 - **mock-partner** has no tests of its own (exercised through the platform tests).
 - **Not committed.**
 

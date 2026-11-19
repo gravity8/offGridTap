@@ -2,10 +2,10 @@ package com.offgridtap.platform.api;
 
 import com.offgridtap.platform.PlatformProperties;
 import java.security.SecureRandom;
-import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
@@ -29,7 +29,7 @@ public class Nonces {
         byte[] nonce = new byte[16];
         RANDOM.nextBytes(nonce);
         db.sql("INSERT INTO nonces (nonce, expires_at) VALUES (?, ?)")
-                .params(nonce, Timestamp.from(clock.instant().plusSeconds(PlatformProperties.NONCE_LIFETIME_SECONDS)))
+                .params(nonce, Times.sql(clock.instant().plusSeconds(PlatformProperties.NONCE_LIFETIME_SECONDS)))
                 .update();
         return nonce;
     }
@@ -38,7 +38,18 @@ public class Nonces {
     public boolean consume(byte[] nonce) {
         Instant now = clock.instant();
         return db.sql("UPDATE nonces SET used_at = ? WHERE nonce = ? AND used_at IS NULL AND expires_at > ?")
-                .params(Timestamp.from(now), nonce, Timestamp.from(now))
+                .params(Times.sql(now), nonce, Times.sql(now))
                 .update() == 1;
+    }
+
+    /**
+     * Deletes expired nonces, used or not: past expiry they can never be consumed, so keeping
+     * them only grows the table. Runs every 10 minutes.
+     */
+    @Scheduled(fixedDelayString = "PT10M")
+    public int deleteExpired() {
+        return db.sql("DELETE FROM nonces WHERE expires_at <= ?")
+                .param(Times.sql(clock.instant()))
+                .update();
     }
 }

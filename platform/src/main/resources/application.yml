@@ -18,3 +18,12 @@ offgridtap:
   tier-a-limit: 2000000          # ₦20,000
   keys-per-batch: 5
   hold-margin-seconds: 172800    # 2 days beyond batch expiry + claim window
+  settlement:
+    worker-enabled: true
+    max-attempts: 12               # then dead letter + alert
+    base-backoff-seconds: 5        # doubles each attempt
+    max-backoff-seconds: 3600
+    hold-expiry-alert-seconds: 172800   # alert if a capture is still pending 2 days before hold expiry
+    reserve-hold-ref: HOLD-RESERVE
+    void-alert-threshold: 3        # voided entries per customer in 30 days → VOID_RATE alert
+    reconcile-grace-seconds: 3600  # a hold with no batch this long after placing is an orphan
