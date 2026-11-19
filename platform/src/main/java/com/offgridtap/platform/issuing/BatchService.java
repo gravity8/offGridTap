@@ -6,12 +6,12 @@ import com.offgridtap.platform.PlatformProperties;
 import com.offgridtap.platform.api.ApiException;
 import com.offgridtap.platform.api.CborMaps;
 import com.offgridtap.platform.api.DeviceRequests;
-import com.offgridtap.platform.api.KeyListCbor;
 import com.offgridtap.platform.attest.AttestationException;
 import com.offgridtap.platform.attest.AttestationPolicy;
 import com.offgridtap.platform.attest.AttestationVerifier;
 import com.offgridtap.platform.integrity.IntegrityVerifier;
 import com.offgridtap.platform.keys.IssuerKeys;
+import com.offgridtap.platform.keys.SignedKeyList;
 import com.offgridtap.platform.ledger.Ledger;
 import com.offgridtap.platform.partner.HoldAdapter;
 import com.offgridtap.protocol.cbor.CborValue;
@@ -58,10 +58,11 @@ public class BatchService {
     private final PlatformProperties props;
     private final Ledger ledger;
     private final TransactionTemplate tx;
+    private final SignedKeyList keyList;
 
     public BatchService(DeviceRequests requests, AttestationVerifier attestation, IntegrityVerifier integrity,
             HoldAdapter partner, IssuerKeys issuer, JdbcClient db, Clock clock, PlatformProperties props,
-            Ledger ledger, TransactionTemplate tx) {
+            Ledger ledger, TransactionTemplate tx, SignedKeyList keyList) {
         this.requests = requests;
         this.attestation = attestation;
         this.integrity = integrity;
@@ -72,6 +73,7 @@ public class BatchService {
         this.props = props;
         this.ledger = ledger;
         this.tx = tx;
+        this.keyList = keyList;
     }
 
     // ---- issuing ----
@@ -158,6 +160,13 @@ public class BatchService {
         if (hasOpenBatch(v.customerRef())) {
             throw ApiException.conflict("BATCH_ALREADY_OPEN");
         }
+        boolean blocked = db.sql("SELECT count(*) FROM blocked_customers WHERE customer_ref = ?")
+                .param(v.customerRef()).query(Long.class).single() > 0
+                || db.sql("SELECT count(*) FROM blocked_devices WHERE device_id = ?")
+                .param(v.deviceId()).query(Long.class).single() > 0;
+        if (blocked) {
+            throw ApiException.forbidden("BLOCKED");
+        }
 
         long tierLimit = tier == AttestationPolicy.Tier.A ? props.tierALimit() : props.tierALimit() / 2;
         long wanted = Math.min(amount, tierLimit);
@@ -220,7 +229,7 @@ public class BatchService {
         return CborMaps.builder()
                 .bytes(0, cert.encoded())
                 .bytes(1, stamp.encoded())
-                .value(2, KeyListCbor.encode(issuer.publicKeys()))
+                .bytes(2, keyList.envelope())
                 .encode();
     }
 

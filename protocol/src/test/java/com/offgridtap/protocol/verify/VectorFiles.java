@@ -35,11 +35,14 @@ import java.util.Map;
 /** Reading and writing the JSON test vectors. Shared by {@link VectorGenerator} and {@link VectorsTest}. */
 final class VectorFiles {
 
-    /** The first nine are the {@link Fixture}'s keys, in its order; "device" signs API requests. */
+    /**
+     * The first nine are the {@link Fixture}'s keys, in its order; "device" signs API requests,
+     * "root" signs key lists, "sync_issuer" signs merchant sync answers.
+     */
     static final String[] KEY_NAMES = {
         "batch_issuer", "stamp_issuer", "merchant_issuer", "pos",
         "customer_1", "customer_2", "customer_3", "customer_4", "customer_5",
-        "device",
+        "device", "root", "sync_issuer",
     };
     static final int FIXTURE_KEYS = 9;
 
@@ -112,6 +115,8 @@ final class VectorFiles {
         ids.addProperty("batch_issuer", hex(Fixture.BATCH_KEY_ID));
         ids.addProperty("stamp_issuer", hex(Fixture.STAMP_KEY_ID));
         ids.addProperty("merchant_issuer", hex(Fixture.MERCHANT_KEY_ID));
+        ids.addProperty("sync_issuer", hex(Fixture.SYNC_KEY_ID));
+        ids.addProperty("root", hex(Fixture.ROOT_KEY_ID));
         root.add("issuer_key_ids", ids);
         return root;
     }

@@ -18,7 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class Reviews {
 
-    public enum Reason { VOIDED, LATE, REVOKED_POS }
+    public enum Reason { VOIDED, LATE, REVOKED_POS, OVER_LIMIT }
 
     public enum Decision { APPROVE, REJECT }
 

@@ -10,32 +10,19 @@ import java.util.List;
  */
 public interface Platform {
 
-    /** A batch the platform certified after the partner confirmed the hold. */
+    /**
+     * A batch the platform certified after the partner confirmed the hold, with the trusted-key
+     * list (signed by the root) the phone checks it against.
+     */
     final class BatchGrant {
         public final byte[] certificate;
         public final byte[] stamp;
-        public final List<KeyListEntry> trustedKeys;
+        public final byte[] keyList;
 
-        public BatchGrant(byte[] certificate, byte[] stamp, List<KeyListEntry> trustedKeys) {
+        public BatchGrant(byte[] certificate, byte[] stamp, byte[] keyList) {
             this.certificate = certificate.clone();
             this.stamp = stamp.clone();
-            this.trustedKeys = trustedKeys;
-        }
-    }
-
-    /** What a merchant phone receives at each sync. */
-    final class MerchantSync {
-        public final long serverTime;
-        public final List<KeyListEntry> trustedKeys;
-        public final List<byte[]> blocked;
-        public final long offlineLimit;
-
-        /** @param blocked customer refs and batch IDs on the block list */
-        public MerchantSync(long serverTime, List<KeyListEntry> trustedKeys, List<byte[]> blocked, long offlineLimit) {
-            this.serverTime = serverTime;
-            this.trustedKeys = trustedKeys;
-            this.blocked = blocked;
-            this.offlineLimit = offlineLimit;
+            this.keyList = keyList.clone();
         }
     }
 
@@ -71,8 +58,13 @@ public interface Platform {
      */
     void uploadLog(byte[] bundle, List<byte[]> acceptances) throws IOException;
 
-    /** Merchant: sync, returning server time, keys, block list and limit. */
-    MerchantSync merchantSync(byte[] merchantRef, byte[] posId) throws IOException;
+    /**
+     * Merchant: sends a sync request (a {@code DeviceRequest}, endpoint MERCHANT_SYNC, signed by
+     * the POS key over a fresh {@link #challenge()}) and returns the platform's signed
+     * {@code MerchantSync} envelope. The phone verifies everything in it; nothing is trusted
+     * because of the transport.
+     */
+    byte[] merchantSync(byte[] signedRequest) throws IOException;
 
     /** Merchant: uploads accepted claims. */
     void uploadClaims(List<Claim> claims) throws IOException;

@@ -171,7 +171,7 @@ class MessagesTest {
     void acceptanceRoundTrips() throws Exception {
         byte[] entryHash = P256.sha256(new byte[] {1});
         AcceptanceRecord a = AcceptanceRecord.decode(sign(issuer,
-                AcceptanceRecord.body(entryHash, BATCH, 1, MERCHANT, POS, T0)));
+                AcceptanceRecord.body(entryHash, BATCH, 1, MERCHANT, POS, T0, 3)));
         assertArrayEquals(entryHash, a.entryHash());
         assertEquals(1, a.entryNo());
     }

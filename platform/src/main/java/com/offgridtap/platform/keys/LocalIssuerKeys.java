@@ -43,6 +43,7 @@ public final class LocalIssuerKeys implements IssuerKeys {
     private final Environment environment;
     private final Map<Purpose, byte[]> ids = new EnumMap<>(Purpose.class);
     private final Map<Purpose, KeyPair> pairs = new EnumMap<>(Purpose.class);
+    private boolean added;
 
     private LocalIssuerKeys(Environment environment) {
         this.environment = environment;
@@ -51,7 +52,11 @@ public final class LocalIssuerKeys implements IssuerKeys {
     /** Loads the file, or creates fresh sandbox keys there if it doesn't exist. */
     public static LocalIssuerKeys loadOrCreate(Path file) throws IOException, GeneralSecurityException {
         if (Files.exists(file)) {
-            return load(file);
+            LocalIssuerKeys k = load(file);
+            if (k.added) {
+                k.save(file); // a purpose added since the file was written got a fresh key
+            }
+            return k;
         }
         LocalIssuerKeys k = generate(Environment.SANDBOX);
         k.save(file);
@@ -83,6 +88,16 @@ public final class LocalIssuerKeys implements IssuerKeys {
         ECParameterSpec params = ap.getParameterSpec(ECParameterSpec.class);
         for (Purpose p : Purpose.values()) {
             String prefix = p.name().toLowerCase() + ".";
+            if (props.getProperty(prefix + "private") == null) {
+                byte[] id = new byte[8];
+                new SecureRandom().nextBytes(id);
+                KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
+                g.initialize(new ECGenParameterSpec("secp256r1"));
+                k.ids.put(p, id);
+                k.pairs.put(p, g.generateKeyPair());
+                k.added = true;
+                continue;
+            }
             PrivateKey priv = KeyFactory.getInstance("EC").generatePrivate(
                     new ECPrivateKeySpec(new BigInteger(1, HEX.parseHex(props.getProperty(prefix + "private"))), params));
             ECPublicKey pub = P256.decodePublicKey(HEX.parseHex(props.getProperty(prefix + "public")));

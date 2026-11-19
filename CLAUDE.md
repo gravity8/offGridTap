@@ -212,6 +212,13 @@ capture = retry, timing only.
   5. **A CDDL schema for each message type**, and test vectors generated from it: valid
      examples plus deliberately broken ones (wrong key order, long-form integers, an extra
      field) that every implementation must reject.
+- **Root of trust (Phase 4).** One OffGridTap root public key per environment ships in the
+  app/SDK (`RootKey`, passed to `CustomerWallet.open` / `MerchantTerminal.open`). Every other
+  OffGridTap key reaches phones only in a root-signed `KeyList` whose version never goes down.
+  The root signs only key lists and stays offline (sandbox: a gitignored local file).
+- **Merchant sync is signed and authenticated (Phase 4).** POS-signed request over a platform
+  nonce; answer signed by the `SYNC` key with time, block list, limit, sync sequence and a 72 h
+  credential. Acceptances carry `sync_seq`; limits are enforced again at claim time per window.
 - **Backend is Java.** The shared protocol library (encode, hash, sign, verify, the 12 checks)
   is written once in Java and used by both the backend and the Android SDKs (Kotlin calls it
   directly). It must stay Android-compatible: Java 11 language level, only `java.*` APIs that
@@ -260,7 +267,7 @@ capture = retry, timing only.
 - [x] **Phase 3 — Settlement.** Claims engine (either phone, full log verification, dedupe on
   `(batch_id, entry_no)`, conflict detection, instruct capture/pay) → ledger → CLOSE with instant
   release → timed release.
-- [ ] **Phase 4 — Merchant sync.** Block list, 12 h sync window, per-merchant offline limits.
+- [x] **Phase 4 — Merchant sync.** Block list, 12 h sync window, per-merchant offline limits.
 
 End of Phase 3: full Model C demo (hold → offline payment → claim → capture → release) from
 simulators only.

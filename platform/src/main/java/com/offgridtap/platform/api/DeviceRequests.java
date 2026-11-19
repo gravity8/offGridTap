@@ -67,6 +67,14 @@ public class DeviceRequests {
         return r;
     }
 
+    /**
+     * For a merchant POS: the request is signed by the POS key from the merchant registry, not a
+     * device key, so the caller checks the signature, then calls {@link #consumeNonce}.
+     */
+    public DeviceRequest parseMerchantSync(byte[] body) {
+        return parse(body, DeviceRequest.MERCHANT_SYNC);
+    }
+
     public void consumeNonce(DeviceRequest r) {
         if (!nonces.consume(r.nonce())) {
             throw ApiException.unauthorized("NONCE_INVALID");

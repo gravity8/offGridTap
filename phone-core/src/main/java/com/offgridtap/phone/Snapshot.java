@@ -3,7 +3,6 @@ package com.offgridtap.phone;
 import com.offgridtap.protocol.cbor.Cbor;
 import com.offgridtap.protocol.cbor.CborException;
 import com.offgridtap.protocol.cbor.CborValue;
-import com.offgridtap.protocol.crypto.TrustedKeys.Purpose;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -146,32 +145,5 @@ final class Snapshot {
             out.add(new CborValue.Bytes(b));
         }
         return new CborValue.Array(out);
-    }
-
-    // ---- trusted-key lists ----
-
-    static CborValue keyList(List<KeyListEntry> keys) {
-        List<CborValue> out = new ArrayList<>();
-        for (KeyListEntry k : keys) {
-            out.add(new Writer()
-                    .bytes(0, k.keyId)
-                    .bytes(1, k.publicKey)
-                    .uint(2, k.purpose.ordinal())
-                    .uint(3, k.revoked ? 1 : 0)
-                    .build());
-        }
-        return new CborValue.Array(out);
-    }
-
-    static List<KeyListEntry> keyList(Reader r, long key) throws IOException {
-        List<KeyListEntry> out = new ArrayList<>();
-        for (Reader k : r.maps(key)) {
-            int purpose = (int) k.uint(2);
-            if (purpose >= Purpose.values().length) {
-                throw new IOException("unknown key purpose " + purpose);
-            }
-            out.add(new KeyListEntry(k.bytes(0), k.bytes(1), Purpose.values()[purpose], k.uint(3) == 1));
-        }
-        return out;
     }
 }

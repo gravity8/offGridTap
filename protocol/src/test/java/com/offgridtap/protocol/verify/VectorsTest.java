@@ -13,6 +13,11 @@ import com.google.gson.JsonObject;
 import com.offgridtap.protocol.cbor.Cbor;
 import com.offgridtap.protocol.cbor.CborException;
 import com.offgridtap.protocol.message.AcceptanceRecord;
+import com.offgridtap.protocol.crypto.P256;
+import com.offgridtap.protocol.crypto.RootKey;
+import com.offgridtap.protocol.crypto.TrustedKeys;
+import com.offgridtap.protocol.message.MerchantSync;
+import com.offgridtap.protocol.message.KeyList;
 import com.offgridtap.protocol.cbor.CborValue;
 import com.offgridtap.protocol.message.BatchCertificate;
 import com.offgridtap.protocol.message.DeviceRequest;
@@ -214,7 +219,23 @@ class VectorsTest {
             case "acceptance_record":
                 return AcceptanceRecord.body(bytes(f, "entry_hash"), bytes(f, "batch_id"),
                         f.get("entry_no").getAsLong(), bytes(f, "merchant_ref"), bytes(f, "pos_id"),
-                        f.get("accepted_at").getAsLong());
+                        f.get("accepted_at").getAsLong(), f.get("sync_seq").getAsLong());
+            case "key_list": {
+                List<KeyList.Entry> entries = new ArrayList<>();
+                for (JsonElement k : f.getAsJsonArray("keys")) {
+                    JsonObject o = k.getAsJsonObject();
+                    entries.add(new KeyList.Entry(bytes(o, "key_id"), P256.encodePublicKey(pub(o.get("key").getAsString())),
+                            TrustedKeys.Purpose.valueOf(o.get("purpose").getAsString()), o.get("revoked").getAsBoolean()));
+                }
+                return KeyList.body(f.get("list_version").getAsLong(), f.get("issued_at").getAsLong(), entries,
+                        bytes(f, "root_key_id"));
+            }
+            case "merchant_sync":
+                return MerchantSync.body(bytes(f, "merchant_ref"), bytes(f, "pos_id"), bytes(f, "nonce"),
+                        f.get("sync_seq").getAsLong(), f.get("server_time").getAsLong(),
+                        f.get("offline_limit").getAsLong(), byteList(f, "blocked_customers"),
+                        byteList(f, "blocked_batches"), bytes(f, "key_list"),
+                        f.has("credential") ? bytes(f, "credential") : null, bytes(f, "issuer_key_id"));
             case "device_request":
                 try {
                     return DeviceRequest.body(bytes(f, "device_id"), bytes(f, "nonce"), f.get("endpoint").getAsLong(),
@@ -251,9 +272,33 @@ class VectorsTest {
             case "device_request":
                 DeviceRequest.decode(s);
                 break;
+            case "key_list":
+                KeyList.verify(s, root());
+                break;
+            case "merchant_sync":
+                MerchantSync.verify(s, root());
+                break;
             default:
                 throw new IllegalArgumentException("unknown message " + type);
         }
+    }
+
+    /** The root key the phones ship with: its ID and public key come from public-keys.json. */
+    private static RootKey root() {
+        try {
+            JsonObject ids = VectorFiles.read(dir, VectorFiles.PUBLIC_KEYS_FILE).getAsJsonObject("issuer_key_ids");
+            return new RootKey(unhex(ids.get("root").getAsString()), pub("root"));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static List<byte[]> byteList(JsonObject f, String field) {
+        List<byte[]> out = new ArrayList<>();
+        for (JsonElement e : f.getAsJsonArray(field)) {
+            out.add(unhex(e.getAsString()));
+        }
+        return out;
     }
 
     private static long[] longs(JsonObject f, String field) {

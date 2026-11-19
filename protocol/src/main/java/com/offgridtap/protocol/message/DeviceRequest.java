@@ -21,6 +21,8 @@ public final class DeviceRequest {
     public static final long REQUEST_BATCH = 2;
     public static final long REFRESH_STAMP = 3;
     public static final long UPLOAD_LOG = 4;
+    /** A merchant POS asks for its sync; {@code device_id} is the POS ID, signed by the POS key. */
+    public static final long MERCHANT_SYNC = 5;
 
     public static final byte[] NO_DEVICE = new byte[16];
 

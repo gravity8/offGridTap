@@ -8,6 +8,7 @@ import com.offgridtap.platform.settlement.SettlementWorker;
 import com.offgridtap.protocol.crypto.P256;
 import com.offgridtap.protocol.message.AcceptanceRecord;
 import com.offgridtap.protocol.message.BatchCertificate;
+import com.offgridtap.protocol.message.FreshnessStamp;
 import com.offgridtap.protocol.message.InvalidMessageException;
 import com.offgridtap.protocol.message.LogEntry;
 import com.offgridtap.protocol.message.PaymentBundle;
@@ -143,8 +144,18 @@ public class ClaimsEngine {
                 continue;
             }
             Decided d = decide(found.get(), late, afterTimedRelease, source, customerRef);
+            String flag = windowFlag(d.claim, source, bundle);
+            if (flag != null && d.claim.paidFrom() == Claims.PaidFrom.RESERVE
+                    && d.claim.state() == ClaimState.VALIDATED) {
+                // Over the limit and the reserve would pay: a person decides.
+                d = new Decided(with(d.claim, d.claim.paidFrom(), ClaimState.REVIEW), Reviews.Reason.OVER_LIMIT,
+                        d.customerOwes);
+            }
             if (claims.insertIfAbsent(d.claim, "uploaded by " + source.name().toLowerCase())) {
                 accepted++;
+                if (flag != null) {
+                    flagMerchant(d.claim, flag);
+                }
                 if (d.customerOwes) {
                     db.sql("INSERT INTO customer_receivables (batch_id, entry_no, history, customer_ref, amount)"
                                     + " VALUES (?, ?, ?, ?, ?)")
@@ -167,6 +178,49 @@ public class ClaimsEngine {
             settlement.closeBatch(cert.batchId(), last.runningTotal());
         }
         return new Outcome(accepted, duplicates, refused, conflict);
+    }
+
+    // ---- merchant limits ----
+
+    /**
+     * Checks a new claim against the merchant POS's limit for the sync window its acceptance
+     * names, using the limit that sync carried (never the current setting). Returns a flag code
+     * when the claim is over the limit, or when its window is impossible: a merchant upload whose
+     * customer stamp was issued after the POS's next sync can't belong to the window it names.
+     * Over-limit hold-funded claims still pay (it is the customer's own money, approved by the
+     * customer); the merchant is flagged either way, since an honest app can't exceed its limit.
+     */
+    private String windowFlag(Claims.Claim c, Source source, PaymentBundle bundle) {
+        // Lock this window so concurrent uploads for the same merchant are summed one at a time.
+        long limit = db.sql("SELECT offline_limit FROM merchant_syncs WHERE merchant_ref = ? AND pos_id = ?"
+                        + " AND sync_seq = ? FOR UPDATE")
+                .params(c.merchantRef(), c.posId(), c.syncSeq()).query(Long.class).single();
+        if (source == Source.MERCHANT) {
+            try {
+                long stampedAt = FreshnessStamp.decode(bundle.stamp()).stampedAt();
+                boolean later = db.sql("SELECT count(*) FROM merchant_syncs WHERE merchant_ref = ? AND pos_id = ?"
+                                + " AND sync_seq = ? AND extract(epoch FROM synced_at) < ?")
+                        .params(c.merchantRef(), c.posId(), c.syncSeq() + 1, stampedAt)
+                        .query(Long.class).single() > 0;
+                if (later) {
+                    return "MISLABELLED_WINDOW";
+                }
+            } catch (InvalidMessageException e) {
+                // No readable stamp: the window can't be cross-checked; the limit check still runs.
+            }
+        }
+        long total = db.sql("SELECT COALESCE(SUM(amount), 0) FROM claims WHERE merchant_ref = ? AND pos_id = ?"
+                        + " AND sync_seq = ? AND NOT (batch_id = ? AND entry_no = ? AND history = ?)")
+                .params(c.merchantRef(), c.posId(), c.syncSeq(), c.batchId(), c.entryNo(), c.history())
+                .query(Long.class).single();
+        return total + c.amount() > limit ? "OVER_LIMIT" : null;
+    }
+
+    private void flagMerchant(Claims.Claim c, String code) {
+        String ref = key(c);
+        db.sql("INSERT INTO merchant_flags (merchant_ref, pos_id, code, ref) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")
+                .params(c.merchantRef(), c.posId(), code, ref).update();
+        alerts.raise("MERCHANT_" + code, ref);
     }
 
     // ---- review rules ----
@@ -224,7 +278,7 @@ public class ClaimsEngine {
 
     private static Claims.Claim with(Claims.Claim c, Claims.PaidFrom paidFrom, ClaimState state) {
         return new Claims.Claim(c.batchId(), c.entryNo(), c.history(), c.amount(), c.merchantRef(), c.posId(),
-                c.entryBodyHash(), c.acceptance(), paidFrom, state);
+                c.entryBodyHash(), c.acceptance(), paidFrom, state, c.syncSeq());
     }
 
     /**
@@ -359,11 +413,18 @@ public class ClaimsEngine {
         if (!acc.envelope().isSignedBy(key)) {
             return Optional.empty();
         }
+        // The acceptance names the sync it was made under; a sequence we never issued is a lie.
+        boolean knownSync = db.sql("SELECT count(*) FROM merchant_syncs WHERE merchant_ref = ? AND pos_id = ?"
+                        + " AND sync_seq = ?")
+                .params(acc.merchantRef(), acc.posId(), acc.syncSeq()).query(Long.class).single() > 0;
+        if (!knownSync) {
+            return Optional.empty();
+        }
         // A revoked POS key still proves the merchant signed it, but a person looks first.
         ClaimState start = Boolean.TRUE.equals(pos.get().get("revoked")) ? ClaimState.REVIEW : ClaimState.VALIDATED;
         int history = histories[j - 1];
         return Optional.of(new Claims.Claim(cert.batchId(), j, history, entry.amount(), entry.merchantRef(),
                 entry.posId(), P256.sha256(entry.envelope().body()), acc.envelope().encoded(),
-                history == 1 ? Claims.PaidFrom.HOLD : Claims.PaidFrom.RESERVE, start));
+                history == 1 ? Claims.PaidFrom.HOLD : Claims.PaidFrom.RESERVE, start, acc.syncSeq()));
     }
 }

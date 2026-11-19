@@ -67,6 +67,17 @@ public class Bank {
                 Instant.now().getEpochSecond()));
     }
 
+    /** Dev: resizes the reserve's standing hold so {@code outstanding} kobo are left to draw. */
+    public synchronized long setReserveOutstanding(long outstanding) {
+        Hold h = holds.get(RESERVE_HOLD);
+        long amount = h.captured() + h.released() + outstanding;
+        holds.put(RESERVE_HOLD, new Hold(h.ref(), h.customerId(), amount, h.captured(), h.released(), h.expiresAt(),
+                h.status(), h.placedAt()));
+        Account a = accounts.get(RESERVE_ACCOUNT);
+        accounts.put(RESERVE_ACCOUNT, new Account(a.customerId(), Math.max(a.balance(), outstanding), outstanding));
+        return h.amount() - h.captured() - h.released();
+    }
+
     public synchronized Account openAccount(String customerId, long balance) {
         Account a = new Account(customerId, balance, 0);
         accounts.put(customerId, a);

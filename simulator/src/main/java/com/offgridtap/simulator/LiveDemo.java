@@ -42,9 +42,11 @@ public final class LiveDemo {
         String customer = "demo-" + UUID.randomUUID();
         bank.openAccount(customer, BALANCE);
         HttpPlatform customerPlatform = new HttpPlatform(platformUrl);
+        // A real app ships the root key in its build; this dev tool asks the sandbox for it.
+        com.offgridtap.protocol.crypto.RootKey root = customerPlatform.sandboxRootKey();
         customerPlatform.enrol(bank.token(customer));
         SoftwareKeys keys = new SoftwareKeys();
-        CustomerWallet wallet = CustomerWallet.open(new Stores.Memory(), keys, world.clock());
+        CustomerWallet wallet = CustomerWallet.open(new Stores.Memory(), keys, world.clock(), root);
         CardService card = new CardService(wallet);
         say("Customer has " + naira(bank.balance(customer)) + " at their bank; phone enrolled with OffGridTap.");
 
@@ -59,7 +61,7 @@ public final class LiveDemo {
         String account = "demo-" + UUID.randomUUID();
         HttpPlatform merchantPlatform = new HttpPlatform(platformUrl);
         SoftwareSigner pos = new SoftwareSigner();
-        MerchantTerminal terminal = MerchantTerminal.open(new Stores.Memory(), pos, world.clock());
+        MerchantTerminal terminal = MerchantTerminal.open(new Stores.Memory(), pos, world.clock(), root);
         check(terminal.provision(merchantPlatform.provisionMerchant(merchantRef, FakePlatform.random(16),
                 pos.publicKey(), "Mama Put", account)).isOk(), "merchant provisioned");
         check(terminal.sync(merchantPlatform).isOk(), "merchant sync");

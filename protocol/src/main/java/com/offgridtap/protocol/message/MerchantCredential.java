@@ -11,8 +11,11 @@ public final class MerchantCredential {
 
     public static final long TYPE = 6;
 
-    /** Customer phones carry no merchant block list, so credentials must expire quickly. */
-    public static final long MAX_LIFETIME_SECONDS = 30L * 24 * 60 * 60;
+    /**
+     * Customer phones carry no merchant block list, so credentials must expire quickly. Merchants
+     * get a new one at sync, so a revoked merchant drops out of customer phones within this time.
+     */
+    public static final long MAX_LIFETIME_SECONDS = 72L * 60 * 60;
 
     private static final long MERCHANT_REF = 2;
     private static final long POS_ID = 3;
@@ -45,7 +48,7 @@ public final class MerchantCredential {
         this.expiresAt = f.uint(EXPIRES_AT);
         this.issuerKeyId = f.bytes(ISSUER_KEY_ID, TrustedKeys.KEY_ID_LENGTH);
         if (expiresAt <= issuedAt || expiresAt - issuedAt > MAX_LIFETIME_SECONDS) {
-            throw new InvalidMessageException("credential: lifetime must be within 30 days");
+            throw new InvalidMessageException("credential: lifetime must be within 72 hours");
         }
     }
 

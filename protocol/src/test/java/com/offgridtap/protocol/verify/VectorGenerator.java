@@ -15,7 +15,10 @@ import static com.offgridtap.protocol.verify.Fixture.OTHER_POS;
 import static com.offgridtap.protocol.verify.Fixture.POS;
 import static com.offgridtap.protocol.verify.Fixture.REQUEST_AMOUNT;
 import static com.offgridtap.protocol.verify.Fixture.REQUEST_ID;
+import static com.offgridtap.protocol.verify.Fixture.ROOT_KEY_ID;
 import static com.offgridtap.protocol.verify.Fixture.STAMP_KEY_ID;
+import static com.offgridtap.protocol.verify.Fixture.SYNC_KEY_ID;
+import static com.offgridtap.protocol.verify.Fixture.SYNC_SEQ;
 import static com.offgridtap.protocol.verify.Fixture.T0;
 import static com.offgridtap.protocol.verify.Fixture.bundle;
 import static com.offgridtap.protocol.verify.Fixture.id;
@@ -28,6 +31,9 @@ import com.offgridtap.protocol.cbor.Cbor;
 import com.offgridtap.protocol.cbor.CborValue;
 import com.offgridtap.protocol.crypto.P256;
 import com.offgridtap.protocol.message.AcceptanceRecord;
+import com.offgridtap.protocol.crypto.TrustedKeys;
+import com.offgridtap.protocol.message.MerchantSync;
+import com.offgridtap.protocol.message.KeyList;
 import com.offgridtap.protocol.message.FreshnessStamp;
 import com.offgridtap.protocol.message.LogEntry;
 import com.offgridtap.protocol.message.MerchantCredential;
@@ -61,11 +67,15 @@ public final class VectorGenerator {
 
     private final Fixture f;
     private final KeyPair device;
+    private final KeyPair root;
+    private final KeyPair syncIssuer;
     private final File dir;
 
-    private VectorGenerator(Fixture f, KeyPair device, File dir) {
+    private VectorGenerator(Fixture f, KeyPair device, KeyPair root, KeyPair syncIssuer, File dir) {
         this.f = f;
         this.device = device;
+        this.root = root;
+        this.syncIssuer = syncIssuer;
         this.dir = dir;
     }
 
@@ -91,7 +101,8 @@ public final class VectorGenerator {
         VectorFiles.write(dir, VectorFiles.PUBLIC_KEYS_FILE, VectorFiles.publicKeysJson(keys));
 
         VectorGenerator g = new VectorGenerator(new Fixture(keys.subList(0, VectorFiles.FIXTURE_KEYS)),
-                keys.get(VectorFiles.FIXTURE_KEYS), dir);
+                keys.get(VectorFiles.FIXTURE_KEYS), keys.get(VectorFiles.FIXTURE_KEYS + 1),
+                keys.get(VectorFiles.FIXTURE_KEYS + 2), dir);
         g.cbor();
         g.messages();
         g.invalidMessages();
@@ -239,7 +250,37 @@ public final class VectorGenerator {
         acc.addProperty("merchant_ref", hex(MERCHANT));
         acc.addProperty("pos_id", hex(POS));
         acc.addProperty("accepted_at", NOW);
+        acc.addProperty("sync_seq", SYNC_SEQ);
         root.add("acceptance_record", message("pos", acc, acceptance));
+
+        // The trusted-key list, signed by the root key the phones ship with.
+        Signed keyList = keyList(root(), 3);
+        JsonObject kl = new JsonObject();
+        kl.addProperty("list_version", 3);
+        kl.addProperty("issued_at", T0);
+        kl.add("keys", keyListJson());
+        kl.addProperty("root_key_id", hex(ROOT_KEY_ID));
+        root.add("key_list", message("root", kl, keyList));
+
+        // A merchant sync answer, signed by the sync key, carrying that key list.
+        byte[] syncNonce = id(0x72);
+        List<byte[]> blockedCustomers = Arrays.asList(id(0x50));
+        List<byte[]> blockedBatches = Arrays.asList(id(0x51), id(0x52));
+        Signed sync = sign(syncIssuer, MerchantSync.body(MERCHANT, POS, syncNonce, SYNC_SEQ, NOW, 5_000_000,
+                blockedCustomers, blockedBatches, keyList.encoded(), f.credential.encoded(), SYNC_KEY_ID));
+        JsonObject ms = new JsonObject();
+        ms.addProperty("merchant_ref", hex(MERCHANT));
+        ms.addProperty("pos_id", hex(POS));
+        ms.addProperty("nonce", hex(syncNonce));
+        ms.addProperty("sync_seq", SYNC_SEQ);
+        ms.addProperty("server_time", NOW);
+        ms.addProperty("offline_limit", 5_000_000);
+        ms.add("blocked_customers", hexArray(blockedCustomers));
+        ms.add("blocked_batches", hexArray(blockedBatches));
+        ms.addProperty("key_list", hex(keyList.encoded()));
+        ms.addProperty("credential", hex(f.credential.encoded()));
+        ms.addProperty("issuer_key_id", hex(SYNC_KEY_ID));
+        root.add("merchant_sync", message("sync_issuer", ms, sync));
 
         // A stamp-refresh API request, signed by the phone's device key.
         byte[] deviceId = id(0x70);
@@ -257,6 +298,49 @@ public final class VectorGenerator {
         root.add("device_request", message("device", dr, deviceRequest));
 
         VectorFiles.write(dir, "messages.json", root);
+    }
+
+    private KeyPair root() {
+        return root;
+    }
+
+    private List<KeyList.Entry> keyListEntries() {
+        return Arrays.asList(
+                new KeyList.Entry(BATCH_KEY_ID, P256.encodePublicKey(Fixture.pub(f.batchIssuer)),
+                        TrustedKeys.Purpose.BATCH, false),
+                new KeyList.Entry(STAMP_KEY_ID, P256.encodePublicKey(Fixture.pub(f.stampIssuer)),
+                        TrustedKeys.Purpose.STAMP, false),
+                new KeyList.Entry(MERCHANT_KEY_ID, P256.encodePublicKey(Fixture.pub(f.merchantIssuer)),
+                        TrustedKeys.Purpose.MERCHANT, false),
+                new KeyList.Entry(SYNC_KEY_ID, P256.encodePublicKey(Fixture.pub(syncIssuer)),
+                        TrustedKeys.Purpose.SYNC, false));
+    }
+
+    private Signed keyList(KeyPair signer, long version) {
+        return sign(signer, KeyList.body(version, T0, keyListEntries(), ROOT_KEY_ID));
+    }
+
+    private JsonArray keyListJson() {
+        String[] names = {"batch_issuer", "stamp_issuer", "merchant_issuer", "sync_issuer"};
+        JsonArray a = new JsonArray();
+        List<KeyList.Entry> entries = keyListEntries();
+        for (int i = 0; i < entries.size(); i++) {
+            JsonObject k = new JsonObject();
+            k.addProperty("key_id", hex(entries.get(i).keyId()));
+            k.addProperty("key", names[i]);
+            k.addProperty("purpose", entries.get(i).purpose().name());
+            k.addProperty("revoked", entries.get(i).revoked());
+            a.add(k);
+        }
+        return a;
+    }
+
+    private static JsonArray hexArray(List<byte[]> items) {
+        JsonArray a = new JsonArray();
+        for (byte[] b : items) {
+            a.add(hex(b));
+        }
+        return a;
     }
 
     private static JsonObject message(String signer, JsonObject fields, Signed s) {
@@ -324,6 +408,28 @@ public final class VectorGenerator {
         badDevice.addProperty("envelope", hex(envelope(drBody, P256.sign(device.getPrivate(), drBody))));
         cases.add(badDevice);
 
+        // Key lists and sync answers: the trust chain must hold, not just the encoding.
+        addCase(cases, "key_list_not_signed_by_root", "a key list naming the root but signed by the stamp key",
+                "key_list", keyList(f.stampIssuer, 3).encoded());
+        byte[] otherRoot = {0x0e, 0, 0, 0, 0, 0, 0, 0x0e};
+        addCase(cases, "key_list_other_root", "a key list naming another root key ID",
+                "key_list", sign(this.root, KeyList.body(3, T0, keyListEntries(), otherRoot)).encoded());
+        byte[] badPurpose = cat(new byte[] {(byte) 0xa6}, u0, uint(KeyList.TYPE), u1, u1, uint(2), uint(3), uint(3),
+                uint(T0), uint(4), new byte[] {(byte) 0x81}, map(4, u0, bstr(BATCH_KEY_ID), u1,
+                        bstr(P256.encodePublicKey(Fixture.pub(f.batchIssuer))), uint(2), uint(9), uint(3), u0),
+                uint(5), bstr(ROOT_KEY_ID));
+        addCase(cases, "key_list_unknown_purpose", "key purpose 9 is not defined",
+                "key_list", envelope(badPurpose, P256.sign(this.root.getPrivate(), badPurpose)));
+        byte[] syncBody = MerchantSync.body(MERCHANT, POS, id(0x72), SYNC_SEQ, NOW, 5_000_000,
+                new ArrayList<byte[]>(), new ArrayList<byte[]>(), keyList(this.root, 3).encoded(), null, STAMP_KEY_ID);
+        addCase(cases, "merchant_sync_wrong_purpose", "a sync answer signed by the stamp key (purpose STAMP)",
+                "merchant_sync", envelope(syncBody, P256.sign(f.stampIssuer.getPrivate(), syncBody)));
+        byte[] forgedList = MerchantSync.body(MERCHANT, POS, id(0x72), SYNC_SEQ, NOW, 5_000_000,
+                new ArrayList<byte[]>(), new ArrayList<byte[]>(), keyList(f.stampIssuer, 3).encoded(), null,
+                SYNC_KEY_ID);
+        addCase(cases, "merchant_sync_forged_key_list", "a sync answer whose key list is not signed by the root",
+                "merchant_sync", envelope(forgedList, P256.sign(syncIssuer.getPrivate(), forgedList)));
+
         JsonObject wrongType = new JsonObject();
         wrongType.addProperty("name", "wrong_message_type");
         wrongType.addProperty("why", "a valid freshness stamp decoded as a batch certificate");
@@ -333,6 +439,15 @@ public final class VectorGenerator {
 
         root.add("cases", cases);
         VectorFiles.write(dir, "invalid-messages.json", root);
+    }
+
+    private static void addCase(JsonArray cases, String name, String why, String decodeAs, byte[] envelope) {
+        JsonObject c = new JsonObject();
+        c.addProperty("name", name);
+        c.addProperty("why", why);
+        c.addProperty("decode_as", decodeAs);
+        c.addProperty("envelope", hex(envelope));
+        cases.add(c);
     }
 
     private byte[] signedStamp(byte[] body) throws Exception {

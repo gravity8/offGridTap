@@ -14,18 +14,26 @@ personal data.
 | Call | Request | Response map |
 |---|---|---|
 | `POST /v1/challenge` | empty | `0` nonce (16 B), `1` server time |
-| `GET /v1/keys` | — | `0` server time, `1` trusted-key list |
+| `GET /v1/keys` | — | `0` server time, `1` key list envelope (signed by the root) |
+| `GET /v1/keys/root` | sandbox only, dev tools | `0` root key ID, `1` root public key |
 | `POST /v1/devices` | DeviceRequest, endpoint `1` (enrol) | `0` device_id, `1` customer_ref |
-| `POST /v1/batches` | DeviceRequest, endpoint `2` | `0` certificate envelope, `1` stamp envelope, `2` trusted-key list |
+| `POST /v1/batches` | DeviceRequest, endpoint `2` | `0` certificate envelope, `1` stamp envelope, `2` key list envelope |
 | `POST /v1/batches/stamp` | DeviceRequest, endpoint `3` | `0` stamp envelope |
 | `POST /v1/logs` | DeviceRequest, endpoint `4` (customer upload) | upload counts (below) |
 | `POST /v1/claims` | merchant upload, plain CBOR (below) | upload counts (below) |
 | `POST /v1/batches/release` | timed-release request, plain CBOR (below) | `0` batch_id, `1` release due (epoch s) |
+| `POST /v1/merchants/sync` | DeviceRequest, endpoint `5`, signed by the POS key (below) | `0` MerchantSync envelope |
 | `POST /v1/admin/merchants` | sandbox only, see below | `0` merchant credential envelope |
 | `POST /v1/admin/reviews/{caseId}` | sandbox only: `{0: 1}` approve, `{0: 2}` reject | `0` decision |
+| `POST /v1/admin/merchants/{ref}/{pos}/limit` | sandbox only: `{0: limit kobo}` | `0` limit |
+| `POST /v1/admin/merchants/{ref}/{pos}/revoke` | sandbox only: `{0: 1}` revoke, `{0: 0}` lift | `0` flag |
+| `POST /v1/admin/customers/{ref}/block` | sandbox only: `{0: 1}` block, `{0: 0}` unblock | `0` flag |
 
-Trusted-key list: array of maps `{0: key_id (8 B), 1: public key (65 B), 2: purpose (0 batch,
-1 stamp, 2 merchant), 3: revoked (0/1)}`.
+Admin path IDs are hex. **Key list**: a `KeyList` message (type 9, `docs/cddl`) signed by the
+root key the app ships with; phones take OffGridTap keys only from it and refuse a list older
+than the one they hold. Sandbox signs it with a local root (gitignored, next to the issuer
+keys) and re-signs with a higher version whenever the issuer keys change. Production refuses to
+start until the offline-root signing exists.
 
 ## Payloads
 
@@ -128,10 +136,44 @@ How a claim is decided (the platform trusts nothing the phone computed):
 
    Partner adapters must therefore list the holds OffGridTap placed (`holdsPlacedBefore`).
 
+10. **Merchant windows and limits.** Every acceptance names the `sync_seq` it was made under.
+   - A sequence the platform never issued to that POS → claim refused.
+   - Claims are summed per (merchant, POS, sequence) against the **limit stored with that
+     sync**, never the current setting.
+   - A merchant upload whose bundle stamp was issued after the POS's next sync can't belong to
+     the window it names (`MISLABELLED_WINDOW`).
+   - Over the limit or mislabelled: the merchant is flagged (`merchant_flags`, alert) for
+     revocation review. A reserve-funded claim (conflict, or after a timed release) goes to
+     review (`OVER_LIMIT`); a hold-funded one is paid (the customer's money, approved by the
+     customer).
+
+**Merchant sync (`5`)**: DeviceRequest with `device_id` = POS ID, signed by the POS key in the
+registry, over a fresh `/v1/challenge` nonce; payload `{0: merchant_ref}` and nothing else (no
+account, no limit). Refused: unknown POS (`UNKNOWN_DEVICE`), bad signature, used nonce, revoked
+(`MERCHANT_REVOKED`). The answer (type 10, signed by the sync key) carries server time, the
+echoed nonce, the next sync sequence, the offline limit for the window, the block list, the
+signed key list and a renewed 72 h credential. The phone uses it only if it chains to its root,
+echoes its nonce, names its POS and has a higher sequence; otherwise nothing changes and the
+POS goes stale 12 h after its last good sync.
+
+**Block list**: batch IDs of blocked batches (conflict, timed release, blocked customer) and
+customer refs of blocked customers. An entry drops out 49 h after the batch's last stamp (48 h
+stamp life + 1 h margin): a blocked batch gets no new stamp, so it can't be used offline after.
+
+**Limits**: per POS, default ₦50,000, ₦20,000–₦100,000, set by the admin call. Setting a limit,
+lifting a revocation or registering a POS is refused (`RESERVE_COVER_EXCEEDED`) if total active
+limits would exceed the reserve hold's outstanding amount at the bank (Model C: the reserve is
+exposed only to broken hardware and late claims, which the limits bound).
+
 **Admin merchant (sandbox)**: plain CBOR map `0` merchant_ref (16 B) · `1` pos_id (16 B) · `2` POS
 public key (65 B) · `3` display name (UTF-8 bytes) · `4` settlement account (optional, UTF-8).
-Registers the POS key; payouts go to that registered account only. Disabled in production; real
-merchant onboarding is Phase 4.
+Registers the POS key; payouts go to that registered account only, set here and never from a
+phone. Re-provisioning replaces the key and name, keeps the account and never lifts a
+revocation (`MERCHANT_REVOKED`). Disabled in production; real onboarding (attested POS key,
+partner-vouched account) is deferred.
+
+**Blocked customer**: no new batches (`BLOCKED`), open batches blocked (so the timed release
+returns the money), named on block lists while any of their batches is usable offline.
 
 ## Error codes
 
@@ -139,4 +181,6 @@ merchant onboarding is Phase 4.
 `WRONG_ENDPOINT`, `ATTESTATION_FAILED`, `INTEGRITY_FAILED`, `PARTNER_REFUSED` (no hold),
 `PARTNER_UNAVAILABLE`, `BATCH_ALREADY_OPEN`, `REQUEST_IN_PROGRESS`, `NO_SUCH_BATCH`,
 `HOLD_NOT_ACTIVE`, `NOT_AVAILABLE` (sandbox-only call in production), `BAD_CERTIFICATE`,
-`LOG_INVALID`, `NOT_YOUR_BATCH`, `NOT_OPEN` (review case unknown or already resolved).
+`LOG_INVALID`, `NOT_YOUR_BATCH`, `NOT_OPEN` (review case unknown or already resolved),
+`MERCHANT_REVOKED`, `BLOCKED` (customer or device blocked), `LIMIT_OUT_OF_RANGE`,
+`RESERVE_COVER_EXCEEDED`, `NO_SUCH_MERCHANT`, `NO_SUCH_CUSTOMER`.

@@ -36,6 +36,9 @@ final class Fixture {
     static final byte[] BATCH_KEY_ID = {1, 0, 0, 0, 0, 0, 0, 1};
     static final byte[] STAMP_KEY_ID = {2, 0, 0, 0, 0, 0, 0, 2};
     static final byte[] MERCHANT_KEY_ID = {3, 0, 0, 0, 0, 0, 0, 3};
+    static final byte[] SYNC_KEY_ID = {4, 0, 0, 0, 0, 0, 0, 4};
+    static final byte[] ROOT_KEY_ID = {0x0f, 0, 0, 0, 0, 0, 0, 0x0f};
+    static final long SYNC_SEQ = 7;
 
     static final byte[] BATCH = id(0x10);
     static final byte[] CUSTOMER = id(0x11);
@@ -123,7 +126,7 @@ final class Fixture {
     }
 
     Signed acceptance(KeyPair signer, Signed entry, long entryNo) {
-        return sign(signer, AcceptanceRecord.body(entry.hash(), BATCH, entryNo, MERCHANT, POS, NOW));
+        return sign(signer, AcceptanceRecord.body(entry.hash(), BATCH, entryNo, MERCHANT, POS, NOW, SYNC_SEQ));
     }
 
     static byte[] bundle(Signed cert, Signed stamp, List<Signed> entries) {

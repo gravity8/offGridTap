@@ -9,6 +9,7 @@ import com.offgridtap.phone.MerchantTerminal;
 import com.offgridtap.phone.Platform;
 import com.offgridtap.phone.ReaderSession;
 import com.offgridtap.phone.SingleUseKeys;
+import com.offgridtap.protocol.crypto.RootKey;
 import com.offgridtap.simulator.HttpPlatform;
 import com.offgridtap.simulator.MockBankClient;
 import com.offgridtap.simulator.NfcLink;
@@ -24,11 +25,14 @@ final class TestPhones {
     final String platformUrl;
     final String bankUrl;
     final World world;
+    /** The root key the phones ship with (fetched from the sandbox once, as a dev tool does). */
+    final RootKey root;
 
-    TestPhones(String platformUrl, String bankUrl, World world) {
+    TestPhones(String platformUrl, String bankUrl, World world) throws java.io.IOException {
         this.platformUrl = platformUrl;
         this.bankUrl = bankUrl;
         this.world = world;
+        this.root = new HttpPlatform(platformUrl).sandboxRootKey();
     }
 
     Customer customer(SingleUseKeys keys) throws Exception {
@@ -64,7 +68,7 @@ final class TestPhones {
         }
 
         void reopen() throws Exception {
-            wallet = CustomerWallet.open(store, keys, clock);
+            wallet = CustomerWallet.open(store, keys, clock, root);
             card = new CardService(wallet);
         }
 
@@ -83,13 +87,15 @@ final class TestPhones {
         final byte[] posId = PlatformTestSupport.randomId();
         final SoftwareSigner pos = new SoftwareSigner();
         final HttpPlatform platform = new HttpPlatform(platformUrl);
+        final Stores.Memory store = new Stores.Memory();
+        final World.Phone clock = world.clock();
         final MerchantTerminal terminal;
         final ReaderSession reader;
         final String account;
 
         Merchant(String account) throws Exception {
             this.account = account == null ? "sandbox-" + java.util.HexFormat.of().formatHex(ref) : account;
-            terminal = MerchantTerminal.open(new Stores.Memory(), pos, world.clock());
+            terminal = MerchantTerminal.open(store, pos, clock, root);
             terminal.provision(platform.provisionMerchant(ref, posId, pos.publicKey(), "Stall", this.account));
             assertTrue(terminal.sync(platform).isOk(), "merchant sync");
             reader = new ReaderSession(terminal);

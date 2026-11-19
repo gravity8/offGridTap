@@ -96,6 +96,32 @@ final class Fields {
         return out;
     }
 
+    /** An array of maps (e.g. key list entries). Each map is then read with {@link #of}. */
+    List<CborValue.Map> mapArray(long key) throws InvalidMessageException {
+        List<CborValue.Map> out = new ArrayList<>();
+        for (CborValue item : array(key)) {
+            if (!(item instanceof CborValue.Map)) {
+                throw new InvalidMessageException(message + ": field " + key + " must hold maps");
+            }
+            out.add((CborValue.Map) item);
+        }
+        return out;
+    }
+
+    /** Strict reader for a nested map that has no type or version keys of its own. */
+    static Fields of(String message, CborValue.Map map, long... allowed) throws InvalidMessageException {
+        Set<Long> ok = new HashSet<>();
+        for (long k : allowed) {
+            ok.add(k);
+        }
+        for (Long k : map.entries().keySet()) {
+            if (!ok.contains(k)) {
+                throw new InvalidMessageException(message + ": unexpected field " + k);
+            }
+        }
+        return new Fields(message, map);
+    }
+
     private List<CborValue> array(long key) throws InvalidMessageException {
         CborValue v = require(key);
         if (!(v instanceof CborValue.Array)) {
@@ -158,6 +184,11 @@ final class Fields {
                 items.add(new CborValue.Bytes(v));
             }
             map.put(key, new CborValue.Array(items));
+            return this;
+        }
+
+        Builder value(long key, CborValue value) {
+            map.put(key, value);
             return this;
         }
 

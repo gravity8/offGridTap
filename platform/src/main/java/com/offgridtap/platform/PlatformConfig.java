@@ -10,6 +10,8 @@ import com.offgridtap.platform.integrity.IntegrityVerifier;
 import com.offgridtap.platform.integrity.StubIntegrityVerifier;
 import com.offgridtap.platform.keys.IssuerKeys;
 import com.offgridtap.platform.keys.LocalIssuerKeys;
+import com.offgridtap.platform.keys.LocalRootKey;
+import com.offgridtap.platform.keys.SignedKeyList;
 import com.offgridtap.platform.partner.HoldAdapter;
 import com.offgridtap.platform.partner.HttpHoldAdapter;
 import java.nio.file.Path;
@@ -32,6 +34,21 @@ public class PlatformConfig {
     @Bean
     IssuerKeys issuerKeys(PlatformProperties props) throws Exception {
         return LocalIssuerKeys.loadOrCreate(Path.of(props.issuerKeysFile()));
+    }
+
+    /**
+     * The trusted-key list phones accept, signed by the root. Sandbox: the root key sits in a
+     * gitignored file next to the issuer keys. Production: the root is offline and the list is
+     * signed there; until that ceremony exists, production refuses to start here.
+     */
+    @Bean
+    SignedKeyList signedKeyList(PlatformProperties props, IssuerKeys keys, Clock clock) throws Exception {
+        if (keys.environment() != IssuerKeys.Environment.SANDBOX) {
+            throw new IllegalStateException("production needs a key list signed by the offline root (not built)");
+        }
+        Path dir = Path.of(props.issuerKeysFile()).toAbsolutePath().getParent();
+        return SignedKeyList.publish(keys, LocalRootKey.loadOrCreate(dir.resolve("root-key.properties")),
+                dir.resolve("key-list.cbor"), clock);
     }
 
     /** Built before any endpoint can be served; throws (stopping startup) on an unsafe combination. */

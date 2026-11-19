@@ -9,7 +9,8 @@ import java.util.Map;
 /**
  * The OffGridTap public keys a verifier trusts, for one environment (sandbox and production
  * each have their own list). A signature counts only if its key is listed, has the purpose
- * that matches the message type, and is not revoked. Merchant phones refresh this at every sync.
+ * that matches the message type, and is not revoked. Phones get it only as a {@code KeyList}
+ * signed by the root key they ship with, and refresh it at every sync.
  */
 public final class TrustedKeys {
 
@@ -19,7 +20,9 @@ public final class TrustedKeys {
     public enum Purpose {
         BATCH,
         STAMP,
-        MERCHANT
+        MERCHANT,
+        /** Signs merchant sync answers (time, block list, limit). */
+        SYNC
     }
 
     private static final class Entry {

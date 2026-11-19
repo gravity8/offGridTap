@@ -39,6 +39,8 @@ msg-log-entry           = 4
 msg-acceptance-record   = 5
 msg-merchant-credential = 6
 msg-device-request      = 7
+msg-key-list            = 9
+msg-merchant-sync       = 10
 
 model-a = 1   ; OffGridTap guarantees (not implemented yet)
 model-b = 2   ; partner lends (not implemented yet)
@@ -95,7 +97,7 @@ merchant-credential-body = {
   4:  p256-point,                 ; POS public key
   5:  bstr .size (1..64),         ; display name, UTF-8 bytes (shown to the customer)
   6:  unix-time,                  ; issued_at
-  7:  unix-time,                  ; expires_at: at most issued_at + 30 days
+  7:  unix-time,                  ; expires_at: at most issued_at + 72 hours (renewed at sync)
   8:  key-id,                     ; issuer_key_id
 }
 
@@ -181,6 +183,7 @@ acceptance-record-body = {
   5:  id16,                       ; merchant_ref
   6:  id16,                       ; pos_id
   7:  unix-time,                  ; accepted_at (merchant clock)
+  8:  uint,                       ; sync_seq: the merchant sync this acceptance was made under
 }
 
 ; ---------------------------------------------------------------------------
@@ -191,12 +194,61 @@ endpoint-enrol         = 1
 endpoint-request-batch = 2
 endpoint-refresh-stamp = 3
 endpoint-upload-log    = 4
+endpoint-merchant-sync = 5    ; device_id = pos_id, signed by the POS key
 
 device-request-body = {
   0:  msg-device-request,
   1:  version,
   2:  id16,                       ; device_id; all zeros at enrolment (key not registered yet)
   3:  id16,                       ; nonce from POST /v1/challenge: one use, expires in 5 minutes
-  4:  endpoint-enrol / endpoint-request-batch / endpoint-refresh-stamp / endpoint-upload-log,
+  4:  endpoint-enrol / endpoint-request-batch / endpoint-refresh-stamp / endpoint-upload-log /
+      endpoint-merchant-sync,
   5:  bstr .cbor { * uint => any },  ; payload map for that endpoint
+}
+
+; ---------------------------------------------------------------------------
+; 9. Trusted-key list. Signed by the OffGridTap root key, whose ID and public key ship inside
+; the app and SDK (one per environment). Phones accept OffGridTap keys only from this list.
+; list_version only grows: a phone refuses a list older than the one it holds.
+
+purpose-batch    = 0
+purpose-stamp    = 1
+purpose-merchant = 2
+purpose-sync     = 3
+
+key-list-entry = {
+  0:  key-id,
+  1:  p256-point,
+  2:  purpose-batch / purpose-stamp / purpose-merchant / purpose-sync,
+  3:  0 / 1,                      ; revoked
+}
+
+key-list-body = {
+  0:  msg-key-list,
+  1:  version,
+  2:  uint,                       ; list_version
+  3:  unix-time,                  ; issued_at
+  4:  [* key-list-entry],         ; key IDs unique
+  5:  key-id,                     ; root_key_id: must equal the root the phone ships with
+}
+
+; ---------------------------------------------------------------------------
+; 10. Merchant sync answer (platform -> POS). Signed by an OffGridTap sync key (purpose 3)
+; from the embedded key list. The POS accepts it only if nonce equals the one in its signed
+; request and sync_seq is higher than the last it accepted.
+
+merchant-sync-body = {
+  0:  msg-merchant-sync,
+  1:  version,
+  2:  id16,                       ; merchant_ref
+  3:  id16,                       ; pos_id
+  4:  id16,                       ; nonce: echoed from the POS's signed sync request
+  5:  uint,                       ; sync_seq, per POS, strictly increasing
+  6:  unix-time,                  ; server_time: the POS's trusted time from now on
+  7:  kobo,                       ; offline_limit for this sync window
+  8:  [* id16],                   ; blocked customer_refs
+  9:  [* id16],                   ; blocked batch_ids
+  10: bstr .cbor signed,          ; key list (9), signed by the root
+  ? 11: bstr .cbor signed,        ; renewed merchant credential (3), when due
+  12: key-id,                     ; issuer_key_id (a sync key)
 }

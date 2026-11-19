@@ -73,6 +73,10 @@ abstract class PlatformTestSupport {
     @Autowired
     Invariants invariants;
 
+    /** The served key list and the root it chains to (the phones' trust anchor). */
+    @Autowired
+    com.offgridtap.platform.keys.SignedKeyList keyList;
+
     String platformUrl() {
         return "http://localhost:" + port;
     }

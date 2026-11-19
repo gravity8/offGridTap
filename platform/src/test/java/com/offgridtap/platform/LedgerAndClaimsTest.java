@@ -215,7 +215,7 @@ class LedgerAndClaimsTest {
 
     private Claims.Claim newClaim(byte[] batchId) {
         return new Claims.Claim(batchId, 1, 1, 400_000, id(), id(), new byte[32], new byte[] {1},
-                Claims.PaidFrom.HOLD, ClaimState.VALIDATED);
+                Claims.PaidFrom.HOLD, ClaimState.VALIDATED, 0);
     }
 
     /** A customer, device and open batch, inserted directly. */

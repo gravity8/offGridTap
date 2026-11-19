@@ -13,6 +13,7 @@ public final class AcceptanceRecord {
     private static final long MERCHANT_REF = 5;
     private static final long POS_ID = 6;
     private static final long ACCEPTED_AT = 7;
+    private static final long SYNC_SEQ = 8;
 
     private final Signed envelope;
     private final byte[] entryHash;
@@ -21,6 +22,7 @@ public final class AcceptanceRecord {
     private final byte[] merchantRef;
     private final byte[] posId;
     private final long acceptedAt;
+    private final long syncSeq;
 
     private AcceptanceRecord(Signed envelope, Fields f) throws InvalidMessageException {
         this.envelope = envelope;
@@ -30,15 +32,16 @@ public final class AcceptanceRecord {
         this.merchantRef = f.bytes(MERCHANT_REF, Fields.ID_LENGTH);
         this.posId = f.bytes(POS_ID, Fields.ID_LENGTH);
         this.acceptedAt = f.uint(ACCEPTED_AT);
+        this.syncSeq = f.uint(SYNC_SEQ);
     }
 
     public static AcceptanceRecord decode(Signed envelope) throws InvalidMessageException {
         return new AcceptanceRecord(envelope, Fields.read("acceptance", envelope.bodyMap(), TYPE,
-                ENTRY_HASH, BATCH_ID, ENTRY_NO, MERCHANT_REF, POS_ID, ACCEPTED_AT));
+                ENTRY_HASH, BATCH_ID, ENTRY_NO, MERCHANT_REF, POS_ID, ACCEPTED_AT, SYNC_SEQ));
     }
 
     public static byte[] body(byte[] entryHash, byte[] batchId, long entryNo, byte[] merchantRef,
-            byte[] posId, long acceptedAt) {
+            byte[] posId, long acceptedAt, long syncSeq) {
         Fields.requireLength("entryHash", entryHash, Fields.HASH_LENGTH);
         Fields.requireLength("batchId", batchId, Fields.ID_LENGTH);
         Fields.requireLength("merchantRef", merchantRef, Fields.ID_LENGTH);
@@ -50,6 +53,7 @@ public final class AcceptanceRecord {
                 .bytes(MERCHANT_REF, merchantRef)
                 .bytes(POS_ID, posId)
                 .uint(ACCEPTED_AT, acceptedAt)
+                .uint(SYNC_SEQ, syncSeq)
                 .build());
     }
 
@@ -79,5 +83,13 @@ public final class AcceptanceRecord {
 
     public long acceptedAt() {
         return acceptedAt;
+    }
+
+    /**
+     * The merchant sync this acceptance was made under. The platform sums each POS's claims per
+     * sync against the limit that sync carried.
+     */
+    public long syncSeq() {
+        return syncSeq;
     }
 }

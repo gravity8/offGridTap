@@ -17,7 +17,7 @@ public class Claims {
 
     /** One claim: a position in a batch's log, for one history (a conflict gets history 2+). */
     public record Claim(byte[] batchId, int entryNo, int history, long amount, byte[] merchantRef, byte[] posId,
-            byte[] entryBodyHash, byte[] acceptance, PaidFrom paidFrom, ClaimState state) {
+            byte[] entryBodyHash, byte[] acceptance, PaidFrom paidFrom, ClaimState state, long syncSeq) {
     }
 
     /** Someone else moved the claim first, or the move isn't allowed. */
@@ -51,10 +51,10 @@ public class Claims {
             throw new IllegalArgumentException("a claim starts as VALIDATED or REVIEW");
         }
         int n = db.sql("INSERT INTO claims (batch_id, entry_no, history, amount, merchant_ref, pos_id, entry_body_hash,"
-                        + " acceptance, paid_from, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                        + " acceptance, paid_from, state, sync_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                         + " ON CONFLICT (batch_id, entry_no, history) DO NOTHING")
                 .params(c.batchId(), c.entryNo(), c.history(), c.amount(), c.merchantRef(), c.posId(),
-                        c.entryBodyHash(), c.acceptance(), c.paidFrom().name(), c.state().name())
+                        c.entryBodyHash(), c.acceptance(), c.paidFrom().name(), c.state().name(), c.syncSeq())
                 .update();
         if (n == 1) {
             event(c.batchId(), c.entryNo(), c.history(), null, c.state(), reason);
@@ -69,7 +69,8 @@ public class Claims {
                 .query((rs, i) -> new Claim(rs.getBytes("batch_id"), rs.getInt("entry_no"), rs.getInt("history"),
                         rs.getLong("amount"), rs.getBytes("merchant_ref"), rs.getBytes("pos_id"),
                         rs.getBytes("entry_body_hash"), rs.getBytes("acceptance"),
-                        PaidFrom.valueOf(rs.getString("paid_from")), ClaimState.valueOf(rs.getString("state"))))
+                        PaidFrom.valueOf(rs.getString("paid_from")), ClaimState.valueOf(rs.getString("state")),
+                        rs.getLong("sync_seq")))
                 .list();
     }
 
@@ -93,7 +94,8 @@ public class Claims {
                 .query((rs, i) -> new Claim(rs.getBytes("batch_id"), rs.getInt("entry_no"), rs.getInt("history"),
                         rs.getLong("amount"), rs.getBytes("merchant_ref"), rs.getBytes("pos_id"),
                         rs.getBytes("entry_body_hash"), rs.getBytes("acceptance"),
-                        PaidFrom.valueOf(rs.getString("paid_from")), ClaimState.valueOf(rs.getString("state"))))
+                        PaidFrom.valueOf(rs.getString("paid_from")), ClaimState.valueOf(rs.getString("state")),
+                        rs.getLong("sync_seq")))
                 .optional();
     }
 

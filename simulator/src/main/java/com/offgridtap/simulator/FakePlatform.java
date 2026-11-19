@@ -1,16 +1,20 @@
 package com.offgridtap.simulator;
 
-import com.offgridtap.phone.KeyListEntry;
 import com.offgridtap.phone.Platform;
 import com.offgridtap.phone.SingleUseKeys;
+import com.offgridtap.protocol.cbor.CborValue;
 import com.offgridtap.protocol.crypto.P256;
+import com.offgridtap.protocol.crypto.RootKey;
 import com.offgridtap.protocol.crypto.TrustedKeys.Purpose;
 import com.offgridtap.protocol.message.AcceptanceRecord;
 import com.offgridtap.protocol.message.BatchCertificate;
+import com.offgridtap.protocol.message.DeviceRequest;
 import com.offgridtap.protocol.message.FreshnessStamp;
 import com.offgridtap.protocol.message.InvalidMessageException;
+import com.offgridtap.protocol.message.KeyList;
 import com.offgridtap.protocol.message.LogEntry;
 import com.offgridtap.protocol.message.MerchantCredential;
+import com.offgridtap.protocol.message.MerchantSync;
 import com.offgridtap.protocol.message.PaymentBundle;
 import com.offgridtap.protocol.message.Signed;
 import java.io.IOException;
@@ -21,8 +25,10 @@ import java.security.interfaces.ECPublicKey;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * In-process stand-in for the OffGridTap platform plus one partner (bank/wallet) that places,
@@ -37,7 +43,7 @@ public final class FakePlatform implements Platform {
 
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final long WEEK = 7L * 24 * 60 * 60;
-    private static final long CREDENTIAL_LIFETIME = 30L * 24 * 60 * 60;
+    private static final long CREDENTIAL_LIFETIME = MerchantCredential.MAX_LIFETIME_SECONDS;
 
     private final World world;
     private final SoftwareSigner batchKey = new SoftwareSigner();
@@ -46,7 +52,14 @@ public final class FakePlatform implements Platform {
     private final byte[] batchKeyId = {1, 1, 1, 1, 1, 1, 1, 1};
     private final byte[] stampKeyId = {2, 2, 2, 2, 2, 2, 2, 2};
     private final byte[] merchantKeyId = {3, 3, 3, 3, 3, 3, 3, 3};
-    private final List<KeyListEntry> keyList = new ArrayList<>();
+    private final SoftwareSigner syncKey = new SoftwareSigner();
+    private final byte[] syncKeyId = {4, 4, 4, 4, 4, 4, 4, 4};
+    private final SoftwareSigner rootKey = new SoftwareSigner();
+    private final byte[] rootKeyId = {0x0f, 0x0f, 0x0f, 0x0f, 0x0f, 0x0f, 0x0f, 0x0f};
+    private byte[] keyList;
+    private final Set<String> challenges = new HashSet<>();
+    private final Map<String, Long> syncSeqs = new HashMap<>();
+    private final Map<String, String> merchantNames = new HashMap<>();
 
     private final Map<String, Account> accounts = new HashMap<>();
     private final Map<String, Batch> batches = new HashMap<>();
@@ -78,9 +91,32 @@ public final class FakePlatform implements Platform {
 
     public FakePlatform(World world) {
         this.world = world;
-        keyList.add(new KeyListEntry(batchKeyId, P256.encodePublicKey(batchKey.publicKey()), Purpose.BATCH, false));
-        keyList.add(new KeyListEntry(stampKeyId, P256.encodePublicKey(stampKey.publicKey()), Purpose.STAMP, false));
-        keyList.add(new KeyListEntry(merchantKeyId, P256.encodePublicKey(merchantKey.publicKey()), Purpose.MERCHANT, false));
+        publishKeyList(1);
+    }
+
+    /** Signs and serves a key list with this version (tests use a lower one to try a rollback). */
+    public synchronized void publishKeyList(long version, Purpose... revoked) {
+        List<Purpose> r = Arrays.asList(revoked);
+        List<KeyList.Entry> keys = Arrays.asList(
+                new KeyList.Entry(batchKeyId, P256.encodePublicKey(batchKey.publicKey()), Purpose.BATCH,
+                        r.contains(Purpose.BATCH)),
+                new KeyList.Entry(stampKeyId, P256.encodePublicKey(stampKey.publicKey()), Purpose.STAMP,
+                        r.contains(Purpose.STAMP)),
+                new KeyList.Entry(merchantKeyId, P256.encodePublicKey(merchantKey.publicKey()), Purpose.MERCHANT,
+                        r.contains(Purpose.MERCHANT)),
+                new KeyList.Entry(syncKeyId, P256.encodePublicKey(syncKey.publicKey()), Purpose.SYNC,
+                        r.contains(Purpose.SYNC)));
+        keyList = sign(rootKey, KeyList.body(version, world.now(), keys, rootKeyId)).encoded();
+    }
+
+    /** Test hook: the next sync answers reuse old sequence numbers, as a rollback would. */
+    public synchronized void rewindSyncSequences() {
+        syncSeqs.clear();
+    }
+
+    /** The root key the simulated phones ship with. */
+    public RootKey root() {
+        return new RootKey(rootKeyId, rootKey.publicKey());
     }
 
     // ---- setup and inspection (not part of the Platform interface) ----
@@ -92,6 +128,11 @@ public final class FakePlatform implements Platform {
     /** Onboards a merchant POS and returns its credential. */
     public synchronized byte[] provisionMerchant(byte[] merchantRef, byte[] posId, ECPublicKey posKey, String name) {
         posKeys.put(hex(merchantRef) + hex(posId), posKey);
+        merchantNames.put(hex(merchantRef) + hex(posId), name);
+        return credential(merchantRef, posId, posKey, name);
+    }
+
+    private byte[] credential(byte[] merchantRef, byte[] posId, ECPublicKey posKey, String name) {
         long now = world.now();
         return sign(merchantKey, MerchantCredential.body(merchantRef, posId, posKey,
                 name.getBytes(StandardCharsets.UTF_8), now, now + CREDENTIAL_LIFETIME, merchantKeyId)).encoded();
@@ -165,8 +206,8 @@ public final class FakePlatform implements Platform {
             }
 
             @Override
-            public MerchantSync merchantSync(byte[] merchantRef, byte[] posId) throws IOException {
-                return outer.merchantSync(merchantRef, posId);
+            public byte[] merchantSync(byte[] signedRequest) throws IOException {
+                return outer.merchantSync(signedRequest);
             }
 
             @Override
@@ -182,7 +223,9 @@ public final class FakePlatform implements Platform {
     @Override
     public synchronized byte[] challenge() throws IOException {
         requireOnline();
-        return random(16);
+        byte[] c = random(16);
+        challenges.add(hex(c));
+        return c;
     }
 
     /** Batches are requested through {@link #forCustomer}, which knows whose phone is asking. */
@@ -257,9 +300,28 @@ public final class FakePlatform implements Platform {
     }
 
     @Override
-    public synchronized MerchantSync merchantSync(byte[] merchantRef, byte[] posId) throws IOException {
+    public synchronized byte[] merchantSync(byte[] signedRequest) throws IOException {
         requireOnline();
-        return new MerchantSync(world.now(), keyList, new ArrayList<>(blocked), merchantOfflineLimit);
+        try {
+            Signed env = Signed.decode(signedRequest);
+            DeviceRequest r = DeviceRequest.decode(env);
+            CborValue merchantValue = r.payload().get(0);
+            if (r.endpoint() != DeviceRequest.MERCHANT_SYNC || !(merchantValue instanceof CborValue.Bytes)) {
+                throw new IOException("bad sync request");
+            }
+            byte[] merchantRef = ((CborValue.Bytes) merchantValue).value();
+            String pos = hex(merchantRef) + hex(r.deviceId());
+            ECPublicKey posKey = posKeys.get(pos);
+            if (posKey == null || !env.isSignedBy(posKey) || !challenges.remove(hex(r.nonce()))) {
+                throw new IOException("sync request refused");
+            }
+            long seq = syncSeqs.merge(pos, 1L, Long::sum);
+            return sign(syncKey, MerchantSync.body(merchantRef, r.deviceId(), r.nonce(), seq, world.now(),
+                    merchantOfflineLimit, new ArrayList<byte[]>(), new ArrayList<>(blocked), keyList,
+                    credential(merchantRef, r.deviceId(), posKey, merchantNames.get(pos)), syncKeyId)).encoded();
+        } catch (InvalidMessageException e) {
+            throw new IOException("bad sync request", e);
+        }
     }
 
     @Override

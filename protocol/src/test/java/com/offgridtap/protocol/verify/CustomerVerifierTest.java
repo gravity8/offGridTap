@@ -135,7 +135,7 @@ class CustomerVerifierTest {
         assertEquals(Reason.ACCEPTANCE_MISMATCH,
                 CustomerVerifier.verifyAcceptance(wrongNumber.encoded(), credential(), log.get(1)).reason());
         Signed wrongBatch = sign(f.pos, AcceptanceRecord.body(log.get(1).hash(), Fixture.id(0x66), 2, MERCHANT,
-                POS, NOW));
+                POS, NOW, Fixture.SYNC_SEQ));
         assertEquals(Reason.ACCEPTANCE_MISMATCH,
                 CustomerVerifier.verifyAcceptance(wrongBatch.encoded(), credential(), log.get(1)).reason());
     }

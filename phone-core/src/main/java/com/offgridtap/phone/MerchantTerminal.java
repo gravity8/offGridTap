@@ -1,11 +1,15 @@
 package com.offgridtap.phone;
 
 import com.offgridtap.protocol.cbor.CborValue;
+import com.offgridtap.protocol.crypto.RootKey;
 import com.offgridtap.protocol.crypto.TrustedKeys;
 import com.offgridtap.protocol.message.AcceptanceRecord;
+import com.offgridtap.protocol.message.DeviceRequest;
 import com.offgridtap.protocol.message.InvalidMessageException;
+import com.offgridtap.protocol.message.KeyList;
 import com.offgridtap.protocol.message.LogEntry;
 import com.offgridtap.protocol.message.MerchantCredential;
+import com.offgridtap.protocol.message.MerchantSync;
 import com.offgridtap.protocol.message.PaymentBundle;
 import com.offgridtap.protocol.message.PaymentRequest;
 import com.offgridtap.protocol.message.Signed;
@@ -16,13 +20,14 @@ import com.offgridtap.protocol.verify.RequestState;
 import com.offgridtap.protocol.verify.Result;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
-import java.security.InvalidKeyException;
 import java.security.SecureRandom;
+import java.security.interfaces.ECPublicKey;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * One merchant POS: issues payment requests, decides on tap-2 bundles with
@@ -58,10 +63,13 @@ public final class MerchantTerminal {
     private final BlobStore store;
     private final Signer pos;
     private final Clock clock;
+    private final RootKey root;
 
     private Signed credentialEnvelope;
     private MerchantCredential credential;
-    private List<KeyListEntry> keyList = new ArrayList<>();
+    private Signed keyList;
+    private long keyListVersion;
+    private long syncSeq;
     private TrustedKeys trusted;
     private Long lastSyncAt;
     private long offlineLimit;
@@ -70,14 +78,19 @@ public final class MerchantTerminal {
     private Map<String, RequestRecord> requests = new LinkedHashMap<>();
     private List<Platform.Claim> outbox = new ArrayList<>();
 
-    private MerchantTerminal(BlobStore store, Signer pos, Clock clock) {
+    private MerchantTerminal(BlobStore store, Signer pos, Clock clock, RootKey root) {
         this.store = store;
         this.pos = pos;
         this.clock = clock;
+        this.root = root;
     }
 
-    public static MerchantTerminal open(BlobStore store, Signer pos, Clock clock) throws IOException {
-        MerchantTerminal t = new MerchantTerminal(store, pos, clock);
+    /**
+     * Opens the terminal from its last saved state. {@code root} is the OffGridTap root key
+     * shipped with the app for this environment; every sync answer must chain up to it.
+     */
+    public static MerchantTerminal open(BlobStore store, Signer pos, Clock clock, RootKey root) throws IOException {
+        MerchantTerminal t = new MerchantTerminal(store, pos, clock, root);
         t.load();
         return t;
     }
@@ -105,34 +118,78 @@ public final class MerchantTerminal {
     /**
      * Online: uploads pending claims, then syncs keys, block list, limit and time. A new sync
      * window starts only after the previous window's claims are uploaded.
+     *
+     * <p>The answer is used only if it chains up to the root key (key list signed by the root,
+     * answer signed by a sync key from that list), echoes this request's nonce, names this POS,
+     * carries a higher sync sequence and a key list no older than the one held. Otherwise
+     * nothing changes, and the terminal goes stale 12 h after its last good sync.
      */
-    public synchronized PhoneResult<Platform.MerchantSync> sync(Platform platform) {
+    public synchronized PhoneResult<MerchantSync> sync(Platform platform) {
         if (credential == null) {
             return PhoneResult.failed(PhoneResult.Error.NO_BATCH);
         }
+        MerchantSync s;
+        byte[] nonce;
         try {
             if (!outbox.isEmpty()) {
                 platform.uploadClaims(outbox);
             }
-            Platform.MerchantSync s = platform.merchantSync(credential.merchantRef(), credential.posId());
-            TrustedKeys tk = KeyListEntry.toTrustedKeys(s.trustedKeys);
-            clock.synced(s.serverTime);
-            keyList = s.trustedKeys;
-            trusted = tk;
-            lastSyncAt = s.serverTime;
-            offlineLimit = s.offlineLimit;
-            acceptedSinceSync = 0;
-            blocked = new ArrayList<>(s.blocked);
-            outbox = new ArrayList<>();
-            if (!commit()) {
-                return PhoneResult.failed(PhoneResult.Error.STORAGE);
-            }
-            return PhoneResult.ok(s);
+            nonce = platform.challenge();
+            TreeMap<Long, CborValue> payload = new TreeMap<>();
+            payload.put(0L, new CborValue.Bytes(credential.merchantRef()));
+            byte[] body = DeviceRequest.body(credential.posId(), nonce, DeviceRequest.MERCHANT_SYNC,
+                    new CborValue.Map(payload));
+            Signed request = Signed.of(body, pos.sign(body));
+            s = MerchantSync.verify(Signed.decode(platform.merchantSync(request.encoded())), root);
         } catch (IOException e) {
             return PhoneResult.failed(PhoneResult.Error.NETWORK);
-        } catch (InvalidKeyException e) {
+        } catch (GeneralSecurityException e) {
+            return PhoneResult.failed(PhoneResult.Error.KEY_STORE);
+        } catch (InvalidMessageException | IllegalArgumentException e) {
             return PhoneResult.failed(PhoneResult.Error.PLATFORM_MISMATCH);
         }
+        if (!Arrays.equals(s.nonce(), nonce) || !Arrays.equals(s.merchantRef(), credential.merchantRef())
+                || !Arrays.equals(s.posId(), credential.posId()) || s.syncSeq() <= syncSeq
+                || s.keyList().version() < keyListVersion) {
+            return PhoneResult.failed(PhoneResult.Error.PLATFORM_MISMATCH);
+        }
+        Signed renewed = null;
+        MerchantCredential renewedCredential = null;
+        if (s.credential() != null) {
+            try {
+                renewedCredential = MerchantCredential.decode(s.credential());
+                ECPublicKey issuer = s.keyList().trustedKeys().keyFor(renewedCredential.issuerKeyId(),
+                        TrustedKeys.Purpose.MERCHANT);
+                if (issuer == null || !s.credential().isSignedBy(issuer)
+                        || !Arrays.equals(renewedCredential.merchantRef(), credential.merchantRef())
+                        || !Arrays.equals(renewedCredential.posId(), credential.posId())
+                        || !renewedCredential.posKey().equals(credential.posKey())) {
+                    return PhoneResult.failed(PhoneResult.Error.PLATFORM_MISMATCH);
+                }
+                renewed = s.credential();
+            } catch (InvalidMessageException e) {
+                return PhoneResult.failed(PhoneResult.Error.PLATFORM_MISMATCH);
+            }
+        }
+        clock.synced(s.serverTime());
+        keyList = s.keyList().envelope();
+        keyListVersion = s.keyList().version();
+        trusted = s.keyList().trustedKeys();
+        syncSeq = s.syncSeq();
+        lastSyncAt = s.serverTime();
+        offlineLimit = s.offlineLimit();
+        acceptedSinceSync = 0;
+        blocked = new ArrayList<>(s.blockedCustomers());
+        blocked.addAll(s.blockedBatches());
+        if (renewed != null) {
+            credentialEnvelope = renewed;
+            credential = renewedCredential;
+        }
+        outbox = new ArrayList<>();
+        if (!commit()) {
+            return PhoneResult.failed(PhoneResult.Error.STORAGE);
+        }
+        return PhoneResult.ok(s);
     }
 
     /** Starts a sale: signs a request for {@code amount} kobo and returns the tap-1 message. */
@@ -178,7 +235,7 @@ public final class MerchantTerminal {
         }
         LogEntry entry = d.entry();
         byte[] body = AcceptanceRecord.body(entry.envelope().hash(), entry.batchId(), entry.entryNo(),
-                credential.merchantRef(), credential.posId(), now);
+                credential.merchantRef(), credential.posId(), now, syncSeq);
         Signed acceptance;
         try {
             acceptance = Signed.of(body, pos.sign(body));
@@ -263,6 +320,8 @@ public final class MerchantTerminal {
     private static final long K_BLOCKED = 6;
     private static final long K_REQUESTS = 7;
     private static final long K_OUTBOX = 8;
+    private static final long K_SYNC_SEQ = 9;
+    private static final long K_KEY_LIST_VERSION = 10;
 
     private boolean commit() {
         try {
@@ -280,9 +339,11 @@ public final class MerchantTerminal {
 
     private byte[] encode() {
         Snapshot.Writer w = new Snapshot.Writer()
-                .uint(K_VERSION, 1)
+                .uint(K_VERSION, 2)
                 .bytes(K_CREDENTIAL, credentialEnvelope == null ? null : credentialEnvelope.encoded())
-                .value(K_KEYS, Snapshot.keyList(keyList))
+                .bytes(K_KEYS, keyList == null ? null : keyList.encoded())
+                .uint(K_SYNC_SEQ, syncSeq)
+                .uint(K_KEY_LIST_VERSION, keyListVersion)
                 .uint(K_LIMIT, offlineLimit)
                 .uint(K_ACCEPTED, acceptedSinceSync)
                 .value(K_BLOCKED, Snapshot.bytesArray(blocked));
@@ -310,7 +371,9 @@ public final class MerchantTerminal {
         byte[] bytes = store.load();
         credentialEnvelope = null;
         credential = null;
-        keyList = new ArrayList<>();
+        keyList = null;
+        keyListVersion = 0;
+        syncSeq = 0;
         trusted = null;
         lastSyncAt = null;
         offlineLimit = 0;
@@ -322,7 +385,7 @@ public final class MerchantTerminal {
             return;
         }
         Snapshot.Reader r = Snapshot.Reader.decode(bytes);
-        if (r.uint(K_VERSION) != 1) {
+        if (r.uint(K_VERSION) != 2) {
             throw new IOException("unsupported terminal snapshot version");
         }
         try {
@@ -330,8 +393,12 @@ public final class MerchantTerminal {
                 credentialEnvelope = Signed.decode(r.bytes(K_CREDENTIAL));
                 credential = MerchantCredential.decode(credentialEnvelope);
             }
-            keyList = Snapshot.keyList(r, K_KEYS);
-            trusted = keyList.isEmpty() ? null : KeyListEntry.toTrustedKeys(keyList);
+            if (r.has(K_KEYS)) {
+                keyList = Signed.decode(r.bytes(K_KEYS));
+                trusted = KeyList.verify(keyList, root).trustedKeys();
+            }
+            syncSeq = r.uint(K_SYNC_SEQ);
+            keyListVersion = r.uint(K_KEY_LIST_VERSION);
             lastSyncAt = r.has(K_LAST_SYNC) ? r.uint(K_LAST_SYNC) : null;
             offlineLimit = r.uint(K_LIMIT);
             acceptedSinceSync = r.uint(K_ACCEPTED);
@@ -347,7 +414,7 @@ public final class MerchantTerminal {
             for (Snapshot.Reader c : r.maps(K_OUTBOX)) {
                 outbox.add(new Platform.Claim(c.bytes(0), c.bytes(1)));
             }
-        } catch (InvalidMessageException | InvalidKeyException e) {
+        } catch (InvalidMessageException e) {
             throw new IOException("corrupt terminal snapshot", e);
         }
     }

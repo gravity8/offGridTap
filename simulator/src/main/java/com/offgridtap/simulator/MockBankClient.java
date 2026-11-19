@@ -66,6 +66,11 @@ public final class MockBankClient {
         return Long.parseLong(field(get("/dev/holds/" + holdRef + "/captured"), "captured"));
     }
 
+    /** Resizes the reserve hold to {@code outstanding}; returns what was outstanding before. */
+    public long setReserve(long outstanding) throws IOException {
+        return Long.parseLong(field(post("/dev/reserve/" + outstanding, ""), "previous"));
+    }
+
     /** Places a hold directly at the bank, as if issuing placed it and then failed. Returns its ref. */
     public String placeHold(String customerId, long amount, long expiresAt, String idempotencyKey) throws IOException {
         return field(post("/holds", "{\"customerId\":\"" + safe(customerId) + "\",\"amount\":" + amount

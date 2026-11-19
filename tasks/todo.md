@@ -1,3 +1,169 @@
+# Phase 4 — Merchant sync (approved 2026-11-19, plan v2 incl. 72 h credentials; built on `phase-4/merchant-sync`)
+
+Goal: every offline decision rests on data signed under a key the phone already trusts. A
+blocked batch, a blocked customer or a revoked key reaches every merchant within one 12 h sync
+window. Each merchant's offline acceptance is capped by a limit the platform sets, the phone
+enforces and the platform checks again at claim time.
+
+## What exists today (gaps)
+- **No trust anchor.** Both phones take their trusted-key list from an unsigned answer (the
+  merchant from `GET /v1/keys`, the customer from the batch grant). Whoever answers the first
+  call controls every signature check after it.
+- **Unsigned sync.** Merchant sync data (server time, keys) is unsigned, the block list is
+  always empty and the limit is hard-coded.
+- **Phone-only limit.** The limit is enforced only on the phone; a modified merchant app
+  ignores it.
+- **Credentials.** Merchant credentials last 30 days with no renewal. Re-provisioning a merchant
+  through the admin call silently un-revokes it.
+
+## Decisions (review of 2026-11-19 folded in)
+1. **Root of trust.**
+   - One **root public key** ships inside the app and SDK, one per environment (sandbox and
+     production differ).
+   - Every other OffGridTap key (batch, stamp, merchant credential, sync) reaches the phones in
+     a **key list signed by the root**. The list carries a **version**, and phones refuse any
+     list older than the one they hold (no rollback to a list where a revoked key was valid).
+     Rotating or revoking a key is then a new signed list, not an app release.
+   - The root is a new key purpose. It signs only key lists; it stays offline and almost never
+     signs. Sandbox: generated on first run into `platform/secrets/` (gitignored), with the
+     signed list stored for serving. Production: an offline key ceremony, out of scope.
+   - Both phones replace their unsigned key lists with this one (the customer's batch grant too).
+2. **Signed, fresh, authenticated sync.**
+   - The POS signs a sync request with its registered key. It reuses the `DeviceRequest`
+     envelope: new endpoint 5, `device_id` = POS ID, a **platform challenge nonce**. A replayed
+     request can't fake a sync record (that would corrupt the window checks below).
+   - The platform answers a **`MerchantSync` message** signed by a new **`SYNC` key**, holding:
+     server time, the echoed nonce, a per-POS **sync sequence**, the root-signed key list, the
+     block list, the offline limit, and a renewed credential when one is due.
+   - The phone rejects an answer with a wrong signature, the wrong purpose, a nonce it didn't
+     send, or a sequence not higher than the last one it accepted. On rejection it keeps its old
+     state and goes stale after 12 h.
+3. **Block list.**
+   - Contents: batch IDs of blocked batches (conflict, timed release, blocked device, blocked
+     customer) and customer refs of blocked customers.
+   - An entry **drops 48 h after the batch's last stamp** (plus a small clock margin): a blocked
+     batch gets no new stamp, so it can't be used offline after that. The list stays tiny.
+   - Blocking a customer also blocks their open batches: no new stamps, no new batches, and the
+     timed release returns their money. The customer entry drops 48 h after their newest batch's
+     last stamp.
+4. **Limits, enforced again at claim time.**
+   - `merchants.offline_limit`: default ₦50,000, allowed ₦20,000–₦100,000, set only through an
+     admin call (sandbox).
+   - **Model C cap:** the reserve is exposed only to broken hardware and late claims, and that
+     exposure is bounded by the merchants' offline limits. So the admin call that sets a limit,
+     and merchant provisioning that adds the default, **refuse if total active limits would exceed
+     the reserve's cover**. Cover is read from the reserve hold at the bank; if the bank can't be
+     reached, the call is refused. Reserve sizing comes later.
+   - Every acceptance record carries its **`sync_seq`**. Each sync row stores the **limit in
+     force** for that window, and claims are summed per (merchant, POS, sequence) against that
+     limit, never the current setting.
+   - An unknown or future sequence → claim refused.
+   - **Mislabelled window:** an acceptance says sync k, but the customer's freshness stamp in the
+     bundle was issued after sync k+1. It can't belong to window k, so it is treated as over
+     the limit.
+   - **Over the limit:**
+     - Paid from the reserve (a conflicting history, or a late claim after a timed release)
+       → claim to review.
+     - Paid from the hold → **paid normally**: it is the customer's own money, approved by the
+       customer.
+     - Either way the **merchant is flagged** for revocation review. An honest app can't exceed
+       its limit, so an over-limit claim is evidence of a modified app.
+5. **Merchant flags and revocation.**
+   - A `merchant_flags` table (OVER_LIMIT, MISLABELLED_WINDOW, …) and an admin call to revoke a
+     merchant, plus a separate explicit un-revoke.
+   - Re-provisioning never un-revokes.
+   - A revoked merchant is refused at sync.
+6. **Payout account:** set only through the admin call, never from a phone or app request. The
+   sync endpoint takes no account field; claims always pay the registered account. Tested.
+7. **Credential renewal** at sync when fewer than 7 days remain.
+   - **Proposal:** cut the credential lifetime from 30 days to **72 h**, renewed at every sync.
+     A revoked merchant then stops being accepted by customer phones within 72 h instead of 30
+     days. The money is already covered (revoked-POS claims go to review), but this shrinks the
+     window.
+   - Changes `MAX_LIFETIME_SECONDS`; merchants must sync at least every 72 h, already implied by
+     the 12 h rule.
+8. **Deferred:** real merchant onboarding (attested POS key, partner-vouched account), and
+   reserve sizing.
+
+## Order (each step tested before the next)
+1. **Protocol.**
+   - Purposes `ROOT` and `SYNC`; a root-signed `KeyList` message with a version.
+   - The `DeviceRequest` endpoint `MERCHANT_SYNC`; the `MerchantSync` message.
+   - `sync_seq` in `AcceptanceRecord`; credential lifetime (if 7 is agreed).
+   - CDDL, regenerated vectors (with broken variants: old version, wrong purpose, replayed
+     nonce, lower sequence).
+2. **phone-core.**
+   - Root key passed in at construction; both phones verify the signed key list and keep its
+     version.
+   - `MerchantTerminal.sync` sends the signed request and verifies the answer (signature,
+     purpose, nonce, sequence). It uses the answer's time, stamps `sync_seq` on acceptances and
+     renews its credential.
+   - `FakePlatform` follows.
+3. **Platform: keys.** Root key and signed key list (sandbox, gitignored). The `SYNC` key. The
+   batch grant and `GET /v1/keys` serve the signed list.
+4. **Platform: sync.** `POST /v1/merchants/sync` (POS signature from the registry, challenge,
+   revoked → refused). A `merchant_syncs` table (sequence, time, limit in force). Block list with
+   expiry. Credential renewal.
+5. **Claims engine.**
+   - Per-sequence totals against the limit in force; unknown sequence → refused.
+   - Mislabelled-window check from stamp vs sync times.
+   - Over-limit rules from 4; merchant flags.
+6. **Admin (sandbox).** Set limit (with the reserve-cover check), block/unblock a customer,
+   revoke/un-revoke a merchant. Provisioning checks the cover too and never un-revokes.
+7. Tests, docs, threat model, `sim demo --live` on the new sync.
+
+## Done when these tests pass
+- A phone given a key list not signed by its root, or older than the one it holds, rejects it.
+- A batch blocked on the platform (conflict, timed release, blocked customer) is declined by a
+  merchant after its next sync. The entry leaves the list 48 h after the batch's last stamp.
+- A revoked issuer key is declined after the next sync. A revoked merchant can't sync, and
+  claims from its credential go to review (customer side, within the credential's lifetime).
+- A sync answer that is altered, replayed (wrong nonce) or rolled back (lower sequence) is
+  rejected; the phone keeps its old state and goes stale after 12 h.
+- A merchant past 12 h without sync declines; it accepts again after syncing.
+- The limit set on the platform is the one the phone enforces.
+  - Over-limit claims: reserve-funded → review; hold-funded → paid; merchant flagged either way.
+  - A lowered limit doesn't flag claims from an earlier window.
+  - An unknown sequence is refused; a mislabelled window is flagged.
+- A limit or provisioning call that would push total limits past the reserve's cover is refused.
+- The payout account can't be changed by a sync or upload; payouts go to the registered account.
+- A credential near expiry is renewed at sync.
+- All Phase 0–3 tests and scenarios still pass.
+
+## Built (2026-11-19)
+- [x] **Protocol:** `RootKey`; `KeyList` (type 9, root-signed, versioned); `MerchantSync` (type 10,
+  sync-key-signed); purpose `SYNC`; `DeviceRequest.MERCHANT_SYNC` (5); `sync_seq` (field 8) in
+  `AcceptanceRecord`; credential lifetime 72 h. CDDL; vectors regenerated with `key_list`,
+  `merchant_sync` and five broken variants (wrong root, other root ID, unknown purpose, wrong
+  key purpose, forged embedded list).
+- [x] **phone-core:** both phones take a `RootKey`; key list verified against it, version never
+  goes down (the wallet keeps it across batches); `MerchantTerminal.sync` signs the request,
+  verifies signature/nonce/POS/sequence, renews the credential, stamps `sync_seq` on acceptances.
+  `KeyListEntry` removed. Snapshot versions bumped to 2.
+- [x] **Platform keys:** `LocalRootKey` + `SignedKeyList` (sandbox; re-signed with a higher version
+  when issuer keys change; production refuses to start). The `SYNC` issuer key is added to an
+  existing keys file on load. Batch grants and `GET /v1/keys` serve the signed list;
+  `GET /v1/keys/root` (sandbox) for dev tools.
+- [x] **Platform sync:** `POST /v1/merchants/sync`, migration `V8` (`merchant_syncs` with the limit in
+  force, `offline_limit` and `display_name` on merchants, `blocked_customers`, `merchant_flags`,
+  `claims.sync_seq`, review reason `OVER_LIMIT`). Block list with 49 h expiry; `BLOCK_LIST_LARGE`
+  alert.
+- [x] **Claims engine:** unknown sequence refused; per-window sums against the stored limit (window
+  row locked); `MISLABELLED_WINDOW` from stamp vs next sync (merchant uploads); over-limit →
+  merchant flag + alert; reserve-funded → review.
+- [x] **Admin (sandbox):** limit (range + reserve cover), revoke/lift (lift checks cover), block/
+  unblock customer; registration moved into `AdminService` (cover check for new POS, never
+  un-revokes, keeps the payout account). Blocked customers and devices get no new batch.
+- [x] **Tests:** `TrustAnchorTest` (7, simulator), `MerchantSyncIntegrationTest` (12, platform); every
+  done criterion above has one. Timed-release and window tests now assert per batch, not
+  global counts (another test's backdated batch made a count flaky).
+- Verified: `gradle check` 281 tests (protocol 156, simulator 22, platform 103), 14 scenarios,
+  offline `sim demo`; `LiveDemoTest` runs `sim demo --live` on the signed sync.
+- Known limits: customer phones get a new key list only with a new batch (≤ 7 days to learn a
+  revoked issuer key; merchants learn within 12 h); production root signing and key rotation
+  tooling not built; the mislabelled-window check runs on merchant uploads only (a customer
+  upload carries its latest stamp, not the one used at the payment).
+
 # Phase 3 — Settlement (approved 2026-11-18; on `phase-3/settlement`)
 
 Goal: money moves. Claims from either phone are re-verified and captured from the hold, the

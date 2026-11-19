@@ -53,7 +53,7 @@ class WindowAndReviewIntegrationTest extends PlatformTestSupport {
     private final World world = new World(Instant.now().getEpochSecond());
     private MockBankClient bank;
 
-    private TestPhones phones() {
+    private TestPhones phones() throws java.io.IOException {
         bank = new MockBankClient(bankUrl);
         return new TestPhones(platformUrl(), bankUrl, world);
     }
@@ -251,7 +251,9 @@ class WindowAndReviewIntegrationTest extends PlatformTestSupport {
         assertEquals(0, bank.held(c.bankId), "everything released");
         assertEquals(0, ledger.balance(Account.CUSTOMER_HOLD, HEX.formatHex(batch)));
         assertEquals("CLOSED", status(batch));
-        assertEquals(0, worker.closeWindows(Instant.now()), "a window closes once");
+        worker.closeWindows(Instant.now()); // counts other tests' batches too; check this one
+        assertEquals(1L, db.sql("SELECT count(*) FROM hold_releases WHERE batch_id = ? AND reason = 'WINDOW'")
+                .param(batch).query(Long.class).single(), "a window closes once");
 
         long[] up = a.uploadAll();
         assertEquals(1, up[0]);

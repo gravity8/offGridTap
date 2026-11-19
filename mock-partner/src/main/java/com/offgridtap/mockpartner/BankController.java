@@ -109,6 +109,12 @@ public class BankController {
         return bank.account(id);
     }
 
+    /** Resizes the reserve hold; answers what was outstanding before. */
+    @PostMapping("/dev/reserve/{outstanding}")
+    public Map<String, Long> reserve(@PathVariable long outstanding) {
+        return Map.of("previous", bank.setReserveOutstanding(outstanding));
+    }
+
     @PostMapping("/dev/outage/{down}")
     public void outage(@PathVariable boolean down) {
         bank.setDown(down);

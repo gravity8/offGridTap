@@ -6,8 +6,8 @@ import java.security.interfaces.ECPublicKey;
 import java.util.List;
 
 /**
- * OffGridTap's three signing keys, one per job (batch certificates, freshness stamps, merchant
- * credentials). Today: local keys in a gitignored file. Later: Cloud KMS, where the private keys
+ * OffGridTap's signing keys, one per job (batch certificates, freshness stamps, merchant
+ * credentials, merchant sync answers). Today: local keys in a gitignored file. Later: Cloud KMS, where the private keys
  * never leave the HSM. Callers never see a private key.
  */
 public interface IssuerKeys {

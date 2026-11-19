@@ -8,7 +8,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.offgridtap.phone.CardService;
 import com.offgridtap.phone.CustomerWallet;
-import com.offgridtap.phone.KeyListEntry;
 import com.offgridtap.phone.MerchantTerminal;
 import com.offgridtap.phone.PhoneResult;
 import com.offgridtap.phone.Platform;
@@ -21,6 +20,7 @@ import com.offgridtap.protocol.crypto.TrustedKeys.Purpose;
 import com.offgridtap.protocol.message.BatchCertificate;
 import com.offgridtap.protocol.message.DeviceRequest;
 import com.offgridtap.protocol.message.FreshnessStamp;
+import com.offgridtap.protocol.message.KeyList;
 import com.offgridtap.protocol.message.MerchantCredential;
 import com.offgridtap.protocol.message.Signed;
 import com.offgridtap.simulator.HttpPlatform;
@@ -69,8 +69,9 @@ class IssuingIntegrationTest extends PlatformTestSupport {
         }
     }
 
-    private static TrustedKeys trusted(List<KeyListEntry> list) throws Exception {
-        return KeyListEntry.toTrustedKeys(list);
+    /** The phone's view: OffGridTap keys only from a key list signed by the root it ships with. */
+    private TrustedKeys trusted(byte[] signedKeyList) throws Exception {
+        return KeyList.verify(Signed.decode(signedKeyList), keyList.root()).trustedKeys();
     }
 
     @Test
@@ -79,7 +80,7 @@ class IssuingIntegrationTest extends PlatformTestSupport {
         Platform.BatchGrant g = phone.batch(new byte[16], 1_000_000);
         List<SingleUseKeys.CreatedKey> keys = phone.lastKeys;
 
-        TrustedKeys trusted = trusted(g.trustedKeys);
+        TrustedKeys trusted = trusted(g.keyList);
         Signed certEnv = Signed.decode(g.certificate);
         BatchCertificate cert = BatchCertificate.decode(certEnv);
         assertTrue(certEnv.isSignedBy(trusted.keyFor(cert.issuerKeyId(), Purpose.BATCH)), "signed by the batch key");
@@ -233,7 +234,7 @@ class IssuingIntegrationTest extends PlatformTestSupport {
         SoftwareSigner pos = new SoftwareSigner();
         Signed env = Signed.decode(platform.provisionMerchant(randomId(), randomId(), pos.publicKey(), "Mama Put"));
         MerchantCredential c = MerchantCredential.decode(env);
-        TrustedKeys trusted = trusted(platform.merchantSync(new byte[16], new byte[16]).trustedKeys);
+        TrustedKeys trusted = trusted(keyList.envelope());
         assertTrue(env.isSignedBy(trusted.keyFor(c.issuerKeyId(), Purpose.MERCHANT)));
     }
 
@@ -248,13 +249,14 @@ class IssuingIntegrationTest extends PlatformTestSupport {
         platform.enrol(bank.token(customerId));
 
         World world = new World(java.time.Instant.now().getEpochSecond());
-        CustomerWallet wallet = CustomerWallet.open(new Stores.Memory(), new SoftwareKeys(), world.clock());
+        CustomerWallet wallet = CustomerWallet.open(new Stores.Memory(), new SoftwareKeys(), world.clock(),
+                keyList.root());
         PhoneResult<BatchCertificate> refill = wallet.refill(platform, 1_000_000, 5);
         assertTrue(refill.isOk(), "refill from the platform: " + refill);
         assertEquals(1_000_000, bank.held(customerId), "the bank holds the offline money");
 
         SoftwareSigner pos = new SoftwareSigner();
-        MerchantTerminal terminal = MerchantTerminal.open(new Stores.Memory(), pos, world.clock());
+        MerchantTerminal terminal = MerchantTerminal.open(new Stores.Memory(), pos, world.clock(), keyList.root());
         terminal.provision(platform.provisionMerchant(randomId(), randomId(), pos.publicKey(), "Mama Put"));
         assertTrue(terminal.sync(platform).isOk(), "merchant syncs the platform's keys");
 

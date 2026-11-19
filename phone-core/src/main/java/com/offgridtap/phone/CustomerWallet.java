@@ -2,11 +2,13 @@ package com.offgridtap.phone;
 
 import com.offgridtap.protocol.cbor.CborValue;
 import com.offgridtap.protocol.crypto.P256;
+import com.offgridtap.protocol.crypto.RootKey;
 import com.offgridtap.protocol.crypto.TrustedKeys;
 import com.offgridtap.protocol.crypto.TrustedKeys.Purpose;
 import com.offgridtap.protocol.message.AcceptanceRecord;
 import com.offgridtap.protocol.message.BatchCertificate;
 import com.offgridtap.protocol.message.FreshnessStamp;
+import com.offgridtap.protocol.message.KeyList;
 import com.offgridtap.protocol.message.InvalidMessageException;
 import com.offgridtap.protocol.message.LogEntry;
 import com.offgridtap.protocol.message.MerchantCredential;
@@ -18,7 +20,6 @@ import com.offgridtap.protocol.verify.Reason;
 import com.offgridtap.protocol.verify.Result;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.security.InvalidKeyException;
 import java.security.SecureRandom;
 import java.security.interfaces.ECPublicKey;
 import java.util.ArrayList;
@@ -89,26 +90,35 @@ public final class CustomerWallet {
     private final BlobStore store;
     private final SingleUseKeys keys;
     private final Clock clock;
+    private final RootKey root;
 
     private Status status;
     private String keyAlias;
     private Signed certEnvelope;
     private BatchCertificate cert;
     private Signed stamp;
-    private List<KeyListEntry> keyList;
+    private Signed keyList;
     private TrustedKeys trusted;
+    /** Highest key-list version accepted; survives the batch, so a key list can never roll back. */
+    private long keyListVersion;
     private List<EntryRecord> entries;
     private Active active;
 
-    private CustomerWallet(BlobStore store, SingleUseKeys keys, Clock clock) {
+    private CustomerWallet(BlobStore store, SingleUseKeys keys, Clock clock, RootKey root) {
         this.store = store;
         this.keys = keys;
         this.clock = clock;
+        this.root = root;
     }
 
-    /** Opens the wallet from its last saved state (or empty). */
-    public static CustomerWallet open(BlobStore store, SingleUseKeys keys, Clock clock) throws IOException {
-        CustomerWallet w = new CustomerWallet(store, keys, clock);
+    /**
+     * Opens the wallet from its last saved state (or empty). {@code root} is the OffGridTap root
+     * key shipped with the app for this environment: every other OffGridTap key must come in a
+     * key list it signed.
+     */
+    public static CustomerWallet open(BlobStore store, SingleUseKeys keys, Clock clock, RootKey root)
+            throws IOException {
+        CustomerWallet w = new CustomerWallet(store, keys, clock, root);
         w.load();
         return w;
     }
@@ -149,7 +159,13 @@ public final class CustomerWallet {
             return PhoneResult.failed(PhoneResult.Error.NETWORK);
         }
         try {
-            TrustedKeys tk = KeyListEntry.toTrustedKeys(grant.trustedKeys);
+            Signed kl = Signed.decode(grant.keyList);
+            KeyList list = KeyList.verify(kl, root);
+            if (list.version() < keyListVersion) {
+                keys.delete(alias);
+                return PhoneResult.failed(PhoneResult.Error.PLATFORM_MISMATCH);
+            }
+            TrustedKeys tk = list.trustedKeys();
             Signed c = Signed.decode(grant.certificate);
             BatchCertificate bc = BatchCertificate.decode(c);
             Signed s = Signed.decode(grant.stamp);
@@ -164,11 +180,12 @@ public final class CustomerWallet {
             certEnvelope = c;
             cert = bc;
             stamp = s;
-            keyList = grant.trustedKeys;
+            keyList = kl;
+            keyListVersion = list.version();
             trusted = tk;
             entries = new ArrayList<>();
             active = null;
-        } catch (InvalidMessageException | InvalidKeyException e) {
+        } catch (InvalidMessageException e) {
             keys.delete(alias);
             return PhoneResult.failed(PhoneResult.Error.PLATFORM_MISMATCH);
         }
@@ -543,6 +560,7 @@ public final class CustomerWallet {
     private static final long K_CERT = 3;
     private static final long K_STAMP = 4;
     private static final long K_KEYS = 5;
+    private static final long K_KEY_LIST_VERSION = 8;
     private static final long K_ENTRIES = 6;
     private static final long K_ACTIVE = 7;
 
@@ -562,12 +580,13 @@ public final class CustomerWallet {
     }
 
     private byte[] encode() {
-        Snapshot.Writer w = new Snapshot.Writer().uint(K_VERSION, 1).uint(K_STATUS, status.ordinal());
+        Snapshot.Writer w = new Snapshot.Writer().uint(K_VERSION, 2).uint(K_STATUS, status.ordinal())
+                .uint(K_KEY_LIST_VERSION, keyListVersion);
         if (status != Status.NONE) {
             w.bytes(K_ALIAS, keyAlias.getBytes(StandardCharsets.UTF_8))
                     .bytes(K_CERT, certEnvelope.encoded())
                     .bytes(K_STAMP, stamp.encoded())
-                    .value(K_KEYS, Snapshot.keyList(keyList));
+                    .bytes(K_KEYS, keyList.encoded());
             List<CborValue> es = new ArrayList<>();
             for (EntryRecord e : entries) {
                 es.add(new Snapshot.Writer()
@@ -595,9 +614,10 @@ public final class CustomerWallet {
             return;
         }
         Snapshot.Reader r = Snapshot.Reader.decode(bytes);
-        if (r.uint(K_VERSION) != 1) {
+        if (r.uint(K_VERSION) != 2) {
             throw new IOException("unsupported wallet snapshot version");
         }
+        keyListVersion = r.uint(K_KEY_LIST_VERSION);
         Status s = Status.values()[(int) r.uint(K_STATUS)];
         if (s == Status.NONE) {
             return;
@@ -607,8 +627,8 @@ public final class CustomerWallet {
             certEnvelope = Signed.decode(r.bytes(K_CERT));
             cert = BatchCertificate.decode(certEnvelope);
             stamp = Signed.decode(r.bytes(K_STAMP));
-            keyList = Snapshot.keyList(r, K_KEYS);
-            trusted = KeyListEntry.toTrustedKeys(keyList);
+            keyList = Signed.decode(r.bytes(K_KEYS));
+            trusted = KeyList.verify(keyList, root).trustedKeys();
             for (Snapshot.Reader e : r.maps(K_ENTRIES)) {
                 Signed env = Signed.decode(e.bytes(0));
                 byte[] acc = e.bytesOrNull(2);
@@ -622,7 +642,7 @@ public final class CustomerWallet {
                 active = new Active(tap1, MerchantCredential.decode(parts[0]), PaymentRequest.decode(parts[1]),
                         a.has(1) ? (int) a.uint(1) : null);
             }
-        } catch (InvalidMessageException | InvalidKeyException e) {
+        } catch (InvalidMessageException e) {
             throw new IOException("corrupt wallet snapshot", e);
         }
         status = s;

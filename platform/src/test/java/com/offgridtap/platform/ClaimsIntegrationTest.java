@@ -53,7 +53,7 @@ class ClaimsIntegrationTest extends PlatformTestSupport {
         assertEquals(List.of(), invariants.violations());
     }
 
-    private TestPhones phones() {
+    private TestPhones phones() throws java.io.IOException {
         return new TestPhones(platformUrl(), bankUrl, world);
     }
 
@@ -177,7 +177,7 @@ class ClaimsIntegrationTest extends PlatformTestSupport {
         Platform.Claim real = m.terminal.claims().get(0);
         AcceptanceRecord genuine = AcceptanceRecord.decode(Signed.decode(real.acceptance));
         byte[] body = AcceptanceRecord.body(genuine.entryHash(), genuine.batchId(), genuine.entryNo(),
-                genuine.merchantRef(), genuine.posId(), genuine.acceptedAt());
+                genuine.merchantRef(), genuine.posId(), genuine.acceptedAt(), genuine.syncSeq());
         byte[] forged = Signed.of(body, new SoftwareSigner().sign(body)).encoded();
         long[] counts = m.upload(List.of(new Platform.Claim(real.bundle, forged)));
         assertEquals(0, counts[0]);

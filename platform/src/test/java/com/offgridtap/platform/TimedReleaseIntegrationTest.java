@@ -57,7 +57,7 @@ class TimedReleaseIntegrationTest extends PlatformTestSupport {
     private final World world = new World(Instant.now().getEpochSecond());
     private MockBankClient bank;
 
-    private TestPhones phones() {
+    private TestPhones phones() throws java.io.IOException {
         bank = new MockBankClient(bankUrl);
         return new TestPhones(platformUrl(), bankUrl, world);
     }
@@ -90,6 +90,11 @@ class TimedReleaseIntegrationTest extends PlatformTestSupport {
 
     private Claims.Claim claim(byte[] batch, int entryNo, int history) {
         return claims.find(batch, entryNo, history).orElseThrow();
+    }
+
+    private boolean timedReleased(byte[] batch) {
+        return db.sql("SELECT timed_release_at IS NOT NULL FROM batches WHERE batch_id = ?").param(batch)
+                .query(Boolean.class).single();
     }
 
     private long receivables(byte[] batch) {
@@ -125,7 +130,8 @@ class TimedReleaseIntegrationTest extends PlatformTestSupport {
         assertEquals(lastStamp(batch) + 60 * HOUR, due, "48 h stamp life + 12 h merchant sync window");
         assertEquals("BLOCKED", status(batch));
 
-        assertEquals(0, worker.runTimedReleases(at(due - HOUR)), "not before 60 h");
+        worker.runTimedReleases(at(due - HOUR)); // other tests' batches may be due; this one isn't
+        assertFalse(timedReleased(batch), "not before 60 h");
         worker.drain(at(due - HOUR));
         assertEquals(L - 300_000, bank.held(c.bankId));
 
@@ -170,7 +176,10 @@ class TimedReleaseIntegrationTest extends PlatformTestSupport {
         worker.drain(at(due + 1));
         assertEquals(0, bank.held(c.bankId));
         assertEquals(1_500_000, bank.balance(c.bankId), "nothing spent, nothing charged");
-        assertEquals(0, worker.runTimedReleases(at(due + DAY)), "released once");
+        assertTrue(timedReleased(batch));
+        worker.runTimedReleases(at(due + DAY));
+        assertEquals(1L, db.sql("SELECT count(*) FROM hold_releases WHERE batch_id = ? AND reason = 'TIMED'")
+                .param(batch).query(Long.class).single(), "released once");
         HttpPlatform.PlatformError none = assertThrows(HttpPlatform.PlatformError.class, () -> requestRelease(c));
         assertEquals(404, none.status, "no open batch left to release");
     }

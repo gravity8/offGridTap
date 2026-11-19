@@ -45,7 +45,7 @@ class CloseIntegrationTest extends PlatformTestSupport {
     private final World world = new World(Instant.now().getEpochSecond());
     private MockBankClient bank;
 
-    private TestPhones phones() {
+    private TestPhones phones() throws java.io.IOException {
         bank = new MockBankClient(bankUrl);
         return new TestPhones(platformUrl(), bankUrl, world);
     }

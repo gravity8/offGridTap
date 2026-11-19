@@ -357,7 +357,7 @@ public final class Scenarios {
         Sim sim = new Sim();
         Sim.Customer c = sim.customer(BALANCE);
         DoubleSigningKeys broken = new DoubleSigningKeys();
-        c.wallet = CustomerWallet.open(c.store, broken, c.clock);
+        c.wallet = CustomerWallet.open(c.store, broken, c.clock, sim.platform.root());
         c.card = new com.offgridtap.phone.CardService(c.wallet);
         Sim.Merchant a = sim.merchant("Stall A");
         Sim.Merchant b = sim.merchant("Stall B");
@@ -365,7 +365,7 @@ public final class Scenarios {
         byte[] before = c.store.load();
         check(Sim.pay(a, c, 900_000).outcome == Tap2Outcome.PAID, "stall A accepts entry 1");
         c.store.save(before);
-        c.wallet = CustomerWallet.open(c.store, broken, c.clock);
+        c.wallet = CustomerWallet.open(c.store, broken, c.clock, sim.platform.root());
         c.card = new com.offgridtap.phone.CardService(c.wallet);
         check(Sim.pay(b, c, 900_000).outcome == Tap2Outcome.PAID, "stall B accepts a different entry 1 (each log looks valid offline)");
         a.terminal.sync(sim.platform);

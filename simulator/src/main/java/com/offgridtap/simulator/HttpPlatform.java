@@ -1,13 +1,12 @@
 package com.offgridtap.simulator;
 
-import com.offgridtap.phone.KeyListEntry;
 import com.offgridtap.phone.Platform;
 import com.offgridtap.phone.SingleUseKeys;
 import com.offgridtap.protocol.cbor.Cbor;
 import com.offgridtap.protocol.cbor.CborException;
 import com.offgridtap.protocol.cbor.CborValue;
 import com.offgridtap.protocol.crypto.P256;
-import com.offgridtap.protocol.crypto.TrustedKeys.Purpose;
+import com.offgridtap.protocol.crypto.RootKey;
 import com.offgridtap.protocol.message.DeviceRequest;
 import com.offgridtap.protocol.message.InvalidMessageException;
 import com.offgridtap.protocol.message.Signed;
@@ -48,7 +47,6 @@ public final class HttpPlatform implements Platform {
     }
 
     private static final SecureRandom RANDOM = new SecureRandom();
-    private static final long DEFAULT_MERCHANT_LIMIT = 5_000_000;
 
     private final String baseUrl;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
@@ -122,7 +120,7 @@ public final class HttpPlatform implements Platform {
         p.put(2L, new CborValue.Array(ks));
         p.put(3L, new CborValue.Bytes(new byte[0]));
         CborValue.Map r = call("/v1/batches", signedRequest(deviceId, challenge, DeviceRequest.REQUEST_BATCH, p));
-        return new BatchGrant(bytes(r, 0), bytes(r, 1), keyList(r.get(2)));
+        return new BatchGrant(bytes(r, 0), bytes(r, 1), bytes(r, 2));
     }
 
     @Override
@@ -158,11 +156,23 @@ public final class HttpPlatform implements Platform {
 
     private long[] lastUpload = new long[4];
 
-    /** Server time and trusted keys from the platform; block list and limits come in Phase 4. */
+    /** Sends the POS-signed sync request; returns the platform's signed sync answer. */
     @Override
-    public MerchantSync merchantSync(byte[] merchantRef, byte[] posId) throws IOException {
-        CborValue.Map r = decode(send(HttpRequest.newBuilder(URI.create(baseUrl + "/v1/keys")).GET()));
-        return new MerchantSync(uint(r, 0), keyList(r.get(1)), new ArrayList<>(), DEFAULT_MERCHANT_LIMIT);
+    public byte[] merchantSync(byte[] signedRequest) throws IOException {
+        return bytes(call("/v1/merchants/sync", signedRequest), 0);
+    }
+
+    /**
+     * Sandbox only, for dev tools: the platform's root key. A real app ships the root key
+     * inside the build; fetching it over the network trusts whoever answers.
+     */
+    public RootKey sandboxRootKey() throws IOException {
+        CborValue.Map r = decode(send(HttpRequest.newBuilder(URI.create(baseUrl + "/v1/keys/root")).GET()));
+        try {
+            return new RootKey(bytes(r, 0), P256.decodePublicKey(bytes(r, 1)));
+        } catch (java.security.InvalidKeyException e) {
+            throw new IOException("bad root key", e);
+        }
     }
 
     @Override
@@ -270,25 +280,6 @@ public final class HttpPlatform implements Platform {
             throw new IOException("bad platform answer: field " + key);
         }
         return ((CborValue.Uint) v).value();
-    }
-
-    private static List<KeyListEntry> keyList(CborValue v) throws IOException {
-        if (!(v instanceof CborValue.Array)) {
-            throw new IOException("bad key list");
-        }
-        List<KeyListEntry> out = new ArrayList<>();
-        for (CborValue item : ((CborValue.Array) v).items()) {
-            if (!(item instanceof CborValue.Map)) {
-                throw new IOException("bad key list");
-            }
-            CborValue.Map k = (CborValue.Map) item;
-            int purpose = (int) uint(k, 2);
-            if (purpose >= Purpose.values().length) {
-                throw new IOException("unknown key purpose");
-            }
-            out.add(new KeyListEntry(bytes(k, 0), bytes(k, 1), Purpose.values()[purpose], uint(k, 3) == 1));
-        }
-        return out;
     }
 
     private void requireEnrolled() throws IOException {

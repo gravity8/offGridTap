@@ -140,7 +140,9 @@ The backend re-runs every merchant check on every upload, then:
   device. Differing signatures over the same body are never a conflict (and can't occur, given
   low-S).
 - **Acceptance records** must be signed by the named merchant's enrolled, unrevoked POS key and
-  cover the exact entry hash; otherwise rejected (revoked credential → review).
+  cover the exact entry hash; otherwise rejected (revoked credential → review). Their
+  `sync_seq` must be one the platform issued to that POS; claims are summed per sequence against
+  the limit that sync carried (over the limit: merchant flagged; reserve-funded claim → review).
 - **Customer-side PENDING entries are never claims.**
 - **Voided entries.** A merchant claim for an entry the customer later voided goes to manual
   review; the customer isn't charged until resolved — **except** when the customer's own upload
@@ -164,6 +166,23 @@ The backend re-runs every merchant check on every upload, then:
   merchant can claim it. (Chosen over a separate "about to sign" record, which can't recover the
   signature either.)
 - A signed entry never re-signed: a repeated approve for the same request returns the stored entry.
+
+## Keys and merchant sync
+
+- **Root of trust.** Each app and SDK build ships one OffGridTap root public key (and its key ID)
+  per environment. Phones accept OffGridTap keys (purposes batch, stamp, merchant, sync) only
+  from a **key list** (type 9) signed by that root. `list_version` only grows; a phone refuses
+  a list older than the one it holds. Rotating or revoking a key is a new signed list. The root
+  signs nothing else and stays offline.
+- **Merchant sync.** The POS signs a `DeviceRequest` (endpoint 5, `device_id` = POS ID) over a
+  fresh platform nonce. The answer (type 10) is signed by a sync key from the embedded key list
+  and carries server time (the POS's trusted time), the echoed nonce, a per-POS sync sequence,
+  the offline limit for the window, the block list and a renewed credential. The POS rejects it
+  unless it echoes its nonce, names its POS and carries a higher sequence.
+- **Acceptance records** carry `sync_seq` (field 8): the sync whose limit the acceptance counts
+  against. The platform sums claims per sequence against the limit that sync carried.
+- **Merchant credentials** last at most **72 h** and are renewed at every sync, so customer phones
+  stop accepting a revoked merchant within 72 h.
 
 ## Decided
 

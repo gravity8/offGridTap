@@ -74,8 +74,23 @@ work, Ops = release/process.
 | Threat | Control | Test | When |
 |---|---|---|---|
 | One key leak compromises everything | **Separate keys per job:** batch certificates, freshness stamps, merchant credentials. Verifiers check the key's purpose, not just its signature | Certificate signed with the stamp key is rejected; and each other pairing | P0, P2 |
-| Leaked batch key lets attackers mint batches | Keys in HSM/KMS, never exported. Key ID in every signed object. Merchant phones download the trusted-key list at each sync, so revocation reaches every merchant within the 12 h sync window | Revoked key ID: merchant declines after next sync; backend rejects at once | P0, P2, P4 |
+| Leaked batch key lets attackers mint batches | Keys in HSM/KMS, never exported. Key ID in every signed object. Merchant phones get the root-signed key list at each sync, so revocation reaches every merchant within the 12 h sync window | `revokedStampKeyIsDeclinedAfterTheNextSync` (simulator); backend rejects at once | P0, P2, P4 ✓ |
+| Whoever answers a phone's first call chooses the keys it trusts | One root public key per environment ships in the app/SDK; every other key comes in a key list signed by it; the root signs nothing else and stays offline | `phonesWithAnotherRootTrustNothingFromThisPlatform`, vectors `key_list_not_signed_by_root`, `key_list_other_root`, `merchant_sync_forged_key_list` | P4 ✓ |
+| Replay of an old key list re-trusts a revoked key | `list_version` only grows; phones refuse a list older than the one they hold (the customer keeps the version across batches) | `keyListRollbackIsRejected` | P4 ✓ |
+| Man-in-the-middle stales or empties the merchant's block list, time or limit | Sync answer signed by a `SYNC` key from the root-signed list; must echo the POS's nonce and carry a higher sequence; otherwise nothing changes and the POS goes stale after 12 h | `alteredSyncAnswerIsRejectedAndChangesNothing`, `replayedSyncAnswerIsRejected`, `lowerSyncSequenceIsRejected`, `terminalGoesStaleTwelveHoursAfterItsLastGoodSync`, vector `merchant_sync_wrong_purpose` | P4 ✓ |
 | KMS throttles stamp signing | Capacity plan: every active customer needs a stamp every 4 h. Check KMS rate limits and cost at target scale | Load test with the simulator at target customer count | P2 |
+
+## 3a. Merchant sync and limits (P4)
+
+| Threat | Control | Test | When |
+|---|---|---|---|
+| Replayed sync request creates a fake sync record (corrupting window checks) | POS-signed request over a one-use platform nonce | `replayedSyncAnswerIsRejected` (phone side); nonce consumed per request | P4 ✓ |
+| Blocked batch or customer keeps being accepted offline | Block list in every sync; blocked batches get no new stamps, so entries can drop 49 h after the last stamp; blocked customers get no batches and their open batches are blocked | `blockedBatchReachesMerchantsAtTheirNextSyncAndExpiresFromTheList`, `blockedCustomerIsDeclinedAndGetsNoNewBatch` | P4 ✓ |
+| Modified merchant app ignores its offline limit | Acceptances carry `sync_seq`; platform sums per window against the limit stored with that sync; unknown sequence refused; stamp newer than the next sync flags a mislabelled window; merchant flagged; reserve-funded over-limit claims to review, hold-funded paid | `overLimitHoldClaimIsPaidAndTheMerchantFlagged`, `overLimitReserveClaimGoesToReview`, `acceptanceNamingAnUnknownSyncIsRefused`, `acceptanceLabelledWithAnOlderWindowThanItsStampIsFlagged`, `loweredLimitDoesNotFlagAnEarlierWindow` | P4 ✓ |
+| Reserve exposed beyond what it can pay | Total active merchant limits may not exceed the reserve hold's outstanding amount (limit changes, un-revocation and new POS refused) | `limitsCannotExceedWhatTheReserveCovers` | P4 ✓ |
+| Payout redirected from a phone | Payout account set only by the admin call; sync takes no account field; re-provisioning keeps the account | `payoutAccountCannotBeChangedFromAPhone` | P4 ✓ |
+| Revoked merchant keeps getting paid | Refused at sync (honest app stops within 12 h); credentials last 72 h (customer phones stop within 72 h); its claims go to review; re-provisioning never lifts a revocation | `revokedMerchantCannotSyncAndItsClaimsGoToReview`, `credentialIsRenewedAtSync` | P4 ✓ |
+| Customer phone keeps a revoked issuer key until its next refill (up to 7 days) | Customers get the key list with each batch only; stamps don't carry it | Open: consider sending the key list with stamp refreshes | Later |
 
 ## 4. Data and privacy (Nigeria Data Protection Act 2023)
 

@@ -38,7 +38,7 @@ public final class Sim {
 
         /** "Restarts the app" on this store; keys and clock survive like hardware. */
         public void reopen(BlobStore s) throws IOException {
-            wallet = CustomerWallet.open(s, keys, clock);
+            wallet = CustomerWallet.open(s, keys, clock, Sim.this.platform.root());
             card = new CardService(wallet);
         }
 
@@ -64,7 +64,7 @@ public final class Sim {
         }
 
         public void reopen(BlobStore s) throws IOException {
-            terminal = MerchantTerminal.open(s, posKey, clock);
+            terminal = MerchantTerminal.open(s, posKey, clock, Sim.this.platform.root());
             reader = new ReaderSession(terminal);
         }
 
