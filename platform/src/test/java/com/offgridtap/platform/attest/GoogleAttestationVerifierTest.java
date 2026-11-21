@@ -21,7 +21,7 @@ class GoogleAttestationVerifierTest {
 
     private final TestChains chains;
     private final AttestationPolicy policy = new AttestationPolicy(TestChains.PACKAGE,
-            HexFormat.of().formatHex(TestChains.SIGNING_CERT));
+            HexFormat.of().formatHex(TestChains.SIGNING_CERT), Clock.systemUTC());
 
     GoogleAttestationVerifierTest() throws Exception {
         chains = new TestChains();
@@ -81,6 +81,22 @@ class GoogleAttestationVerifierTest {
     void otherAppIsRefused() {
         TestChains.Spec s = new TestChains.Spec();
         s.packageName = "com.evil.clone";
+        assertThrows(AttestationException.class, () -> verify(s));
+    }
+
+    // Below Android 12 the single-use count isn't hardware-enforced; read from the hardware list.
+    @Test
+    void osOlderThanAndroid12IsRefused() {
+        TestChains.Spec s = new TestChains.Spec();
+        s.osVersion = 110000; // Android 11
+        assertThrows(AttestationException.class, () -> verify(s));
+    }
+
+    // A device left on a stale security patch has known unpatched hardware/TEE exploits.
+    @Test
+    void stalePatchLevelIsRefused() {
+        TestChains.Spec s = new TestChains.Spec();
+        s.osPatchLevel = java.time.YearMonth.now().minusMonths(AttestationPolicy.MAX_PATCH_AGE_MONTHS + 1);
         assertThrows(AttestationException.class, () -> verify(s));
     }
 

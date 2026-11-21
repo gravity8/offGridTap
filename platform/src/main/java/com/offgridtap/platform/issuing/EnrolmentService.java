@@ -27,6 +27,9 @@ public class EnrolmentService {
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
+    /** The most devices one customer (BVN/NIN) may have enrolled at once. */
+    static final int MAX_DEVICES_PER_CUSTOMER = 5;
+
     private final DeviceRequests requests;
     private final AttestationVerifier attestation;
     private final IntegrityVerifier integrity;
@@ -77,6 +80,14 @@ public class EnrolmentService {
         }
 
         byte[] customerRef = customerRefFor(partnerCustomerId);
+        // Bound how many devices one customer can enrol: a stolen partner token can add an
+        // attacker's (genuine) device, so cap the blast radius and make runaway enrolment visible.
+        // Removing a device is a back-office action (not built yet); the cap is deliberately roomy.
+        long devices = db.sql("SELECT count(*) FROM devices WHERE customer_ref = ?")
+                .param(customerRef).query(Long.class).single();
+        if (devices >= MAX_DEVICES_PER_CUSTOMER) {
+            throw ApiException.forbidden("DEVICE_LIMIT");
+        }
         byte[] deviceId = random(16);
         db.sql("INSERT INTO devices (device_id, customer_ref, public_key, tier, attestation_source, integrity_source)"
                         + " VALUES (?, ?, ?, ?, ?, ?)")

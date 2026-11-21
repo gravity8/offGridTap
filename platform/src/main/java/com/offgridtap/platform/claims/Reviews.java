@@ -18,7 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class Reviews {
 
-    public enum Reason { VOIDED, LATE, REVOKED_POS, OVER_LIMIT }
+    public enum Reason { VOIDED, LATE, REVOKED_POS, OVER_LIMIT, AFTER_TIMED_RELEASE }
 
     public enum Decision { APPROVE, REJECT }
 
@@ -70,6 +70,10 @@ public class Reviews {
             settlement.enqueueCapture(claims.find(batchId, entryNo, history).orElseThrow());
         } else {
             claims.move(batchId, entryNo, history, ClaimState.REVIEW, ClaimState.REJECTED, "review " + caseId + " rejected");
+            // A rejected claim is never paid, so the customer owes nothing for it: drop any
+            // receivable recorded when it was ingested (e.g. a suspicious post-timed-release claim).
+            db.sql("DELETE FROM customer_receivables WHERE batch_id = ? AND entry_no = ? AND history = ?")
+                    .params(batchId, entryNo, history).update();
         }
     }
 

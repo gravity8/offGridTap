@@ -43,6 +43,10 @@ public final class ApiException extends RuntimeException {
         return new ApiException(409, code);
     }
 
+    public static ApiException payloadTooLarge(String code) {
+        return new ApiException(413, code);
+    }
+
     public static ApiException unprocessable(String code) {
         return new ApiException(422, code);
     }

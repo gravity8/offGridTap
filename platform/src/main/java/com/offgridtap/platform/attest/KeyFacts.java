@@ -1,5 +1,6 @@
 package com.offgridtap.platform.attest;
 
+import java.time.YearMonth;
 import java.util.Set;
 
 /**
@@ -21,7 +22,11 @@ public record KeyFacts(
         Integer hardwareAuthTimeout,
         byte[] challenge,
         Set<String> packageNames,
-        Set<String> signingCertSha256s) {
+        Set<String> signingCertSha256s,
+        /** Android OS version, encoded major*10000 + minor*100 + sub (Android 12 = 120000); null if absent. */
+        Integer osVersion,
+        /** The device's security patch level (year-month); null if absent. */
+        YearMonth osPatchLevel) {
 
     public enum SecurityLevel { SOFTWARE, TRUSTED_ENVIRONMENT, STRONG_BOX }
 

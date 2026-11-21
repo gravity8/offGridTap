@@ -5,6 +5,7 @@ import com.android.keyattestation.verifier.AttestationPackageInfo;
 import com.android.keyattestation.verifier.AuthorizationList;
 import com.android.keyattestation.verifier.KeyDescription;
 import com.android.keyattestation.verifier.Origin;
+import com.android.keyattestation.verifier.PatchLevel;
 import com.android.keyattestation.verifier.RootOfTrust;
 import com.android.keyattestation.verifier.SecurityLevel;
 import com.android.keyattestation.verifier.VerifiedBootState;
@@ -51,6 +52,8 @@ final class TestChains {
         VerifiedBootState boot = VerifiedBootState.VERIFIED;
         String packageName = PACKAGE;
         byte[] challenge = {1, 2, 3, 4};
+        Integer osVersion = 120000; // Android 12
+        java.time.YearMonth osPatchLevel = java.time.YearMonth.now(); // recent patch
     }
 
     final KeyPair root = ec();
@@ -76,13 +79,15 @@ final class TestChains {
     Chain chain(Spec s) throws Exception {
         KeyPair leaf = ec();
         // noAuthRequired is an ASN.1 presence flag: present (true) or absent (null), never false.
+        PatchLevel patch = s.osPatchLevel == null ? null : new PatchLevel(s.osPatchLevel, null);
         AuthorizationList hw = authList(s.hardwareUsageLimit, s.noAuthRequired ? Boolean.TRUE : null, s.authType,
                 s.authTimeout,
-                Origin.GENERATED, new RootOfTrust(ByteString.copyFrom(new byte[32]), s.locked, s.boot, null), null);
+                Origin.GENERATED, new RootOfTrust(ByteString.copyFrom(new byte[32]), s.locked, s.boot, null),
+                big(s.osVersion), patch, null);
         AttestationApplicationId appId = new AttestationApplicationId(
                 Set.of(new AttestationPackageInfo(s.packageName, BigInteger.ONE)),
                 Set.of(ByteString.copyFrom(SIGNING_CERT)));
-        AuthorizationList sw = authList(s.softwareUsageLimit, null, null, null, null, null, appId);
+        AuthorizationList sw = authList(s.softwareUsageLimit, null, null, null, null, null, null, null, appId);
         KeyDescription d = new KeyDescription(BigInteger.valueOf(300), s.level, BigInteger.valueOf(300), s.level,
                 ByteString.copyFrom(s.challenge), ByteString.EMPTY, sw, hw);
         X509Certificate leafCert = cert("CN=Android Keystore Key", leaf, "CN=Test Attestation Key", attestation, false,
@@ -100,12 +105,13 @@ final class TestChains {
     // ---- helpers ----
 
     private static AuthorizationList authList(Integer usageLimit, Boolean noAuth, Integer authType, Integer authTimeout,
-            Origin origin, RootOfTrust rot, AttestationApplicationId appId) {
+            Origin origin, RootOfTrust rot, BigInteger osVersion, PatchLevel osPatchLevel,
+            AttestationApplicationId appId) {
         return new AuthorizationList(
                 Set.of(BigInteger.valueOf(2)), BigInteger.valueOf(3), null, null, null, null, BigInteger.ONE, null,
                 null, null,
                 null, null, null, big(usageLimit), noAuth, big(authType), big(authTimeout), null, null, null,
-                null, origin, null, rot, null, null, appId, null, null, null,
+                null, origin, null, rot, osVersion, osPatchLevel, appId, null, null, null,
                 null, null, null, null, null, null, null, null, null, true);
     }
 

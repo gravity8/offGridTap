@@ -205,6 +205,23 @@ class IssuingIntegrationTest extends PlatformTestSupport {
                 () -> platform.enrol("tok_forged")).code);
     }
 
+    // A stolen partner token lets an attacker enrol their own genuine device; the per-customer cap
+    // bounds how many devices one customer can accumulate. (EnrolmentService.MAX_DEVICES_PER_CUSTOMER)
+    @Test
+    void enrolmentIsCappedPerCustomer() throws Exception {
+        String customerId = "cust-" + UUID.randomUUID();
+        MockBankClient bank = new MockBankClient(bankUrl);
+        bank.openAccount(customerId, 1_500_000);
+        for (int i = 0; i < 5; i++) {
+            new HttpPlatform(platformUrl()).enrol(bank.token(customerId));
+        }
+        HttpPlatform sixth = new HttpPlatform(platformUrl());
+        HttpPlatform.PlatformError e = assertThrows(HttpPlatform.PlatformError.class,
+                () -> sixth.enrol(bank.token(customerId)));
+        assertEquals(403, e.status);
+        assertEquals("DEVICE_LIMIT", e.code);
+    }
+
     // Devices enrolled without the real checks must be findable once the real checks arrive.
     @Test
     void enrolmentRecordsWhereEachVerdictCameFrom() throws Exception {

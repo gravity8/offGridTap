@@ -93,7 +93,8 @@ public class ClaimsEngine {
         // compute what is still owed from the claims: no claim slips in after they counted.
         Map<String, Object> batch = db.sql("SELECT certificate, device_id, customer_ref,"
                         + " extract(epoch FROM LEAST(COALESCE(closed_at, expires_at), expires_at))::bigint AS ended,"
-                        + " timed_release_at IS NOT NULL AS released"
+                        + " timed_release_at IS NOT NULL AS released,"
+                        + " extract(epoch FROM release_requested_at)::bigint AS release_requested"
                         + " FROM batches WHERE batch_id = ? FOR NO KEY UPDATE")
                 .param(cert.batchId()).query().listOfRows().stream().findFirst()
                 .orElseThrow(() -> ApiException.notFound("NO_SUCH_BATCH"));
@@ -133,6 +134,9 @@ public class ClaimsEngine {
         long ended = ((Number) batch.get("ended")).longValue();
         boolean late = clock.instant().getEpochSecond() > ended + PlatformProperties.CLAIM_WINDOW_SECONDS;
         boolean afterTimedRelease = (Boolean) batch.get("released");
+        // When the customer asked for a timed release (not a conflict block); null otherwise.
+        Long releaseRequestedAt = batch.get("release_requested") == null
+                ? null : ((Number) batch.get("release_requested")).longValue();
 
         int accepted = 0;
         int duplicates = 0;
@@ -143,7 +147,7 @@ public class ClaimsEngine {
                 refused++;
                 continue;
             }
-            Decided d = decide(found.get(), late, afterTimedRelease, source, customerRef);
+            Decided d = decide(found.get(), late, afterTimedRelease, releaseRequestedAt, source, customerRef);
             String flag = windowFlag(d.claim, source, bundle);
             if (flag != null && d.claim.paidFrom() == Claims.PaidFrom.RESERVE
                     && d.claim.state() == ClaimState.VALIDATED) {
@@ -236,13 +240,34 @@ public class ClaimsEngine {
      * the loss reserve and the customer owes the amount (a receivable). Late claims (after the
      * window) are not: there the customer is never charged.
      */
-    private Decided decide(Claims.Claim c, boolean late, boolean afterTimedRelease, Source source,
-            byte[] customerRef) {
+    private Decided decide(Claims.Claim c, boolean late, boolean afterTimedRelease, Long releaseRequestedAt,
+            Source source, byte[] customerRef) {
         Decided d = decide(c, late, source, customerRef);
         if (afterTimedRelease && !late && d.claim.history() == 1 && d.claim.paidFrom() == Claims.PaidFrom.HOLD) {
+            // The customer pulled the hold back; the reserve now covers this claim and the customer
+            // owes it. If the acceptance was made under a sync the merchant pulled AFTER the
+            // customer blocked the batch, that merchant already held the block list naming this
+            // batch and should have declined, so a person confirms before the reserve pays.
+            boolean suspicious = releaseRequestedAt != null && acceptedAfterBlock(c, releaseRequestedAt);
+            if (suspicious && d.claim.state() == ClaimState.VALIDATED) {
+                return new Decided(with(d.claim, Claims.PaidFrom.RESERVE, ClaimState.REVIEW),
+                        Reviews.Reason.AFTER_TIMED_RELEASE, true);
+            }
             return new Decided(with(d.claim, Claims.PaidFrom.RESERVE, d.claim.state()), d.reviewReason, true);
         }
         return d;
+    }
+
+    /**
+     * True if the acceptance was made under a sync the merchant obtained after the batch was
+     * blocked for the timed release: by then the merchant already had the block list naming this
+     * batch and should have declined, so the claim is suspicious. Both timestamps are server-set.
+     */
+    private boolean acceptedAfterBlock(Claims.Claim c, long releaseRequestedAt) {
+        Long syncedAt = db.sql("SELECT extract(epoch FROM synced_at)::bigint FROM merchant_syncs"
+                        + " WHERE merchant_ref = ? AND pos_id = ? AND sync_seq = ?")
+                .params(c.merchantRef(), c.posId(), c.syncSeq()).query(Long.class).optional().orElse(null);
+        return syncedAt != null && syncedAt > releaseRequestedAt;
     }
 
     /**

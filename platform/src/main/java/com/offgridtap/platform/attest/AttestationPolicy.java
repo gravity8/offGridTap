@@ -1,5 +1,7 @@
 package com.offgridtap.platform.attest;
 
+import java.time.Clock;
+import java.time.YearMonth;
 import java.util.Arrays;
 import java.util.Locale;
 
@@ -16,12 +18,19 @@ public final class AttestationPolicy {
 
     public enum Tier { A, B }
 
+    /** Minimum Android OS version: 12 (API 31), needed for a hardware-enforced single-use count. */
+    static final int MIN_OS_VERSION = 120000;
+    /** A device whose security patch is older than this many months no longer qualifies. */
+    static final int MAX_PATCH_AGE_MONTHS = 12;
+
     private final String appPackage;
     private final String appSigningCertSha256;
+    private final Clock clock;
 
-    public AttestationPolicy(String appPackage, String appSigningCertSha256) {
+    public AttestationPolicy(String appPackage, String appSigningCertSha256, Clock clock) {
         this.appPackage = appPackage;
         this.appSigningCertSha256 = appSigningCertSha256.toLowerCase(Locale.ROOT);
+        this.clock = clock;
     }
 
     /** The tier this key qualifies for; throws with a reason if it doesn't qualify. */
@@ -51,6 +60,16 @@ public final class AttestationPolicy {
         }
         if (!f.signingCertSha256s().contains(appSigningCertSha256)) {
             throw new AttestationException("key not created by the genuine app (signing certificate)");
+        }
+        // Android 12+ (API 31): below it the single-use count isn't hardware-enforced, and older
+        // releases miss the hardware guarantees this scheme rests on.
+        if (f.osVersion() == null || f.osVersion() < MIN_OS_VERSION) {
+            throw new AttestationException("OS older than Android 12 (API 31)");
+        }
+        // A device left on a stale security patch has known, unpatched hardware/TEE exploits.
+        YearMonth minPatchLevel = YearMonth.now(clock).minusMonths(MAX_PATCH_AGE_MONTHS);
+        if (f.osPatchLevel() == null || f.osPatchLevel().isBefore(minPatchLevel)) {
+            throw new AttestationException("security patch level too old");
         }
         if (kind == KeyKind.PAYMENT) {
             if (f.hardwareUsageCountLimit() == null || f.hardwareUsageCountLimit() != 1) {
