@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- OffGridTap's AID F0 4F 47 54 01 (protocol Apdu.AID). Category "other": no need to be the
+     default payment app. -->
+<host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/app_name"
+    android:requireDeviceUnlock="false">
+    <aid-group
+        android:category="other"
+        android:description="@string/app_name">
+        <aid-filter android:name="F04F475401" />
+    </aid-group>
+</host-apdu-service>
