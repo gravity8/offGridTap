@@ -29,6 +29,12 @@ subprojects {
 // (depending on another module of this build is fine).
 listOf("protocol", "phone-core").forEach { name ->
     project(":$name") {
+        // A coordinate (com.offgridtap:<name>:0.1) so the Flutter test bench can consume the
+        // shipped modules through a composite build, without publishing. Set only here, so the
+        // backend modules' jar names (e.g. platform.jar) are unchanged.
+        group = "com.offgridtap"
+        version = "0.1"
+
         val checkNoRuntimeDependencies by tasks.registering {
             group = "verification"
             description = "Fails if this module gains an external runtime dependency."

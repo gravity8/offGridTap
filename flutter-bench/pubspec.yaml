@@ -1,0 +1,21 @@
+name: bench
+description: OffGridTap hardware test bench (Flutter UI over a native Kotlin plugin).
+publish_to: "none"
+version: 0.1.0
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # No Dart packages: the UI uses only the built-in services MethodChannel. All hardware and all
+  # protocol logic live in native Kotlin + the Java phone-core, never in Dart.
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
