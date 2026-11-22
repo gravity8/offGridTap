@@ -12,7 +12,7 @@
 ARG MODULE=platform
 
 # ---- 1. build ----
-FROM gradle:8.14.3-jdk21 AS build
+FROM gradle:9.8.2-jdk21 AS build
 ARG MODULE
 WORKDIR /src
 # Build files first so dependency resolution is cached between source-only changes.
