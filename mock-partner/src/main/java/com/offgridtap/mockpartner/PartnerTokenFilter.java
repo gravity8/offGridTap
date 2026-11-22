@@ -35,6 +35,17 @@ public class PartnerTokenFilter extends OncePerRequestFilter {
         this.token = token.isBlank() ? null : token.getBytes(StandardCharsets.UTF_8);
     }
 
+    /**
+     * The host's health check can't send the secret. Only this exact path is open; it answers
+     * UP/DOWN without details, and every other actuator route still needs the token.
+     */
+    static final String HEALTH_PATH = "/actuator/health";
+
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        return HEALTH_PATH.equals(request.getRequestURI());
+    }
+
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {

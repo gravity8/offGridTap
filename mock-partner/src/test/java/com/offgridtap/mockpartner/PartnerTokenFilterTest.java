@@ -60,6 +60,25 @@ class PartnerTokenFilterTest {
         assertNull(chain.getRequest());
     }
 
+    // The host's health check can't send the secret, so the health probe alone is open. It says
+    // only UP/DOWN; everything else, including the other actuator routes, still needs the token.
+    @Test
+    void healthProbeNeedsNoToken() throws Exception {
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        assertNotNull(run(new PartnerTokenFilter(TOKEN), "/actuator/health", null, res).getRequest());
+    }
+
+    @Test
+    void onlyTheExactHealthPathIsOpen() throws Exception {
+        for (String path : new String[] {"/actuator", "/actuator/env", "/actuator/healthz",
+                "/actuator/health/../../dev/accounts", "/actuator/health;/dev/accounts"}) {
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            MockFilterChain chain = run(new PartnerTokenFilter(TOKEN), path, null, res);
+            assertEquals(401, res.getStatus(), path);
+            assertNull(chain.getRequest(), path);
+        }
+    }
+
     @Test
     void weakTokenIsRejectedAtStartup() {
         assertThrows(IllegalStateException.class, () -> new PartnerTokenFilter("short"));

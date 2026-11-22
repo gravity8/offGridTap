@@ -8,6 +8,8 @@ plugins {
 dependencies {
     implementation(platform(org.springframework.boot.gradle.plugin.SpringBootPlugin.BOM_COORDINATES))
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
+    // Health check for the host (/actuator/health only; see PartnerTokenFilter).
+    implementation("org.springframework.boot:spring-boot-starter-actuator")
 
     testImplementation(platform(org.springframework.boot.gradle.plugin.SpringBootPlugin.BOM_COORDINATES))
     testImplementation("org.springframework.boot:spring-boot-starter-test")
