@@ -76,8 +76,9 @@ public class PlatformConfig {
     }
 
     @Bean
-    HoldAdapter holdAdapter(PlatformProperties props) {
-        return new HttpHoldAdapter(props.partnerBaseUrl());
+    HoldAdapter holdAdapter(PlatformProperties props,
+            @org.springframework.beans.factory.annotation.Value("${offgridtap.partner-token:}") String partnerToken) {
+        return new HttpHoldAdapter(props.partnerBaseUrl(), partnerToken);
     }
 
     /**

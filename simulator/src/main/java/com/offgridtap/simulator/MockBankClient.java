@@ -95,6 +95,10 @@ public final class MockBankClient {
     }
 
     private String send(HttpRequest.Builder b) throws IOException {
+        String token = System.getProperty("mockpartner.token", System.getenv("MOCKPARTNER_TOKEN"));
+        if (token != null && !token.isBlank()) {
+            b.header("X-OffGridTap-Partner-Token", token);
+        }
         try {
             HttpResponse<String> r = http.send(b.build(), HttpResponse.BodyHandlers.ofString());
             if (r.statusCode() / 100 != 2) {

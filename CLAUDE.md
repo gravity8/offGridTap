@@ -317,6 +317,14 @@ Testcontainers at `~/.colima/default/docker.sock`. Running the platform itself l
 `platform/src/main/resources/application.yml`, sandbox defaults). Issuer keys are created on
 first run under `platform/secrets/` (gitignored).
 
+**Shared secrets (stopgap for the missing back office; fail closed).** Pick two random strings of
+16+ characters, keep them out of git, and pass them on every run:
+- Platform: `--offgridtap.admin-token=<A>` (guards `/v1/admin/**`; unset = admin routes off) and
+  `--offgridtap.partner-token=<P>` (sent to the mock bank).
+- Mock bank: `--mockpartner.token=<P>` (guards every route; unset = bank refuses everything).
+- Simulator / dev clients: `export OFFGRIDTAP_ADMINTOKEN=<A> MOCKPARTNER_TOKEN=<P>`.
+Tests generate their own per run (`PlatformTestSupport`).
+
 `FakePlatform` is an in-memory stand-in with no real settlement logic, kept for fast scenarios;
 real settlement lives in `platform/` and is exercised by `sim demo --live` and `LiveDemoTest`. Use the installed `gradle`: the wrapper's first download times out on slow networks.
 
