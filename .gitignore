@@ -16,6 +16,7 @@ test-vectors/private-keys.json
 *.keystore
 .env
 .env.*
+!.env.example
 local.properties
 secrets/
 *issuer-keys*
