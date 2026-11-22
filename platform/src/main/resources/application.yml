@@ -8,6 +8,24 @@ spring:
   flyway:
     enabled: true
 
+# Health checks for the hosting platform, unauthenticated: UP/DOWN only, no details, no other
+# actuator route (env, beans, heapdump would leak configuration). Point the host's restart check at
+# /actuator/health/liveness (doesn't depend on Postgres, so a DB blip doesn't restart-loop us);
+# /actuator/health and /readiness include the database.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+      discovery:
+        enabled: false
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+      probes:
+        enabled: true
+
 offgridtap:
   issuer-keys-file: platform/secrets/issuer-keys.properties
   attestation: SIMULATOR
