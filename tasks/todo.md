@@ -32,8 +32,38 @@ Scope: security findings only. Branch off `main` before committing.
   short-lived / purpose-scoped tokens, and new-device notification — can't be done without partner
   cooperation; the device cap is only a partial mitigation.
 
+## Sandbox deploy (SimpliCloud) — shared-secret stopgap for #6 (2026-11-22)
+Fail closed: an unset token disables the routes, never opens them. Constant-time compare; tokens
+must be ≥ 16 chars or the app refuses to start.
+- [x] Platform `/v1/admin/**` requires `X-OffGridTap-Admin-Token` = `offgridtap.admin-token`
+  (`AdminTokenFilter`). 7 unit tests.
+- [x] Mock bank: every route requires `X-OffGridTap-Partner-Token` = `mockpartner.token`
+  (`PartnerTokenFilter`). 5 unit tests. Platform sends it (`offgridtap.partner-token`).
+- [x] Clients send the tokens: `HttpPlatform` (admin routes only; env `OFFGRIDTAP_ADMINTOKEN`),
+  `MockBankClient` (env `MOCKPARTNER_TOKEN`), `HttpHoldAdapter`. `PlatformTestSupport` sets per-run tokens.
+- [x] `gradle check` green; run settings documented in CLAUDE.md.
+
+## Demo app — real two-phone payment (after the stopgap)
+Send = card (payer, CustomerWallet + CardService), Receive = reader (merchant, MerchantTerminal +
+ReaderSession). Real sandbox backend. Each phone is set up as both customer and merchant.
+- [x] `phone-core`: read-only `CustomerWallet.pendingRequest()` (2 tests, simulator).
+- [x] Mock bank: a payout to one of its own accounts credits it (2 tests), so the receiver's balance
+  rises after settlement.
+- [x] Native Kotlin (`offgridtap-pay/android/.../pay/`): `Keys.kt` (single-use keys armed by the
+  fingerprint, device + POS keys), `Storage.kt` (file store, restart-safe clock), `Net.kt` (platform +
+  mock bank clients), `Engine.kt` (both roles, history, sync), `PayHceService.kt`, `MainActivity.kt`.
+- [x] Flutter UI: setup, balance card, transaction history, Send/Receive sheets, notifications, terminal.
+- [x] APK builds (`~/Downloads/offgridtap-pay.apk`). **Not yet tested on the phones.**
+
+## Deploy (containers)
+- [x] Multi-stage `Dockerfile` (Gradle build → Spring Boot layer extract → JRE, non-root), one file
+  for both services via `MODULE`. `.dockerignore` keeps secrets out.
+- [x] `docker-compose.yml` (Postgres internal, platform 8080, mock bank 8081, keys on a volume) +
+  `.env.example`. Verified locally: env binding, tokens, key persistence, and the full live demo.
+- [ ] Deploy to SimpliCloud.
+
 ## Deferred (need external pieces, on deployment-checklist)
-- #6 admin auth → authenticated back office (checklist step 9). Optional stopgap: admin API key.
+- #6 admin auth → authenticated back office (checklist step 9). Stopgap in progress above.
 - Low: adapter http→https+mTLS (step 6/12); old test keys purge from git history; one-open-batch
   per BVN/NIN (needs 2nd partner); void-vs-honest-merchant review default.
 
