@@ -70,6 +70,49 @@ public final class CustomerWallet {
         }
     }
 
+    /**
+     * What the payer must see before authenticating: the exact amount and the merchant name from
+     * the OffGridTap-signed merchant credential, both verified at tap 1. Read-only snapshot.
+     */
+    public static final class PendingRequest {
+        private final long amount;
+        private final byte[] merchantName;
+        private final byte[] merchantRef;
+        private final byte[] requestId;
+        private final boolean signed;
+
+        PendingRequest(long amount, byte[] merchantName, byte[] merchantRef, byte[] requestId, boolean signed) {
+            this.amount = amount;
+            this.merchantName = merchantName.clone();
+            this.merchantRef = merchantRef.clone();
+            this.requestId = requestId.clone();
+            this.signed = signed;
+        }
+
+        /** Kobo, exactly as the merchant requested. */
+        public long amount() {
+            return amount;
+        }
+
+        /** The merchant's display name (UTF-8), from its verified credential. */
+        public byte[] merchantName() {
+            return merchantName.clone();
+        }
+
+        public byte[] merchantRef() {
+            return merchantRef.clone();
+        }
+
+        public byte[] requestId() {
+            return requestId.clone();
+        }
+
+        /** True once the customer approved and entry j is signed, waiting for tap 2. */
+        public boolean signed() {
+            return signed;
+        }
+    }
+
     /** The payment request from tap 1, and the entry signed for it once approved. */
     private static final class Active {
         final byte[] tap1;
@@ -394,6 +437,18 @@ public final class CustomerWallet {
 
     public synchronized Status status() {
         return status;
+    }
+
+    /**
+     * The request delivered by tap 1 and not yet completed, or null. The app shows it ("Pay ₦X to
+     * <merchant>") before asking for the PIN or fingerprint, then again while waiting for tap 2.
+     */
+    public synchronized PendingRequest pendingRequest() {
+        if (active == null) {
+            return null;
+        }
+        return new PendingRequest(active.request.amount(), active.credential.displayName(),
+                active.credential.merchantRef(), active.request.requestId(), active.entryNo != null);
     }
 
     /** Kobo still spendable: L minus the running total (PENDING entries included). */
