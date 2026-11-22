@@ -385,11 +385,11 @@ class _BalanceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // One balance: what the bank holds for offline use is still the customer's money. Available
-    // (balance − hold) plus the offline money not yet spent is right before sync (the phone knows
-    // what it spent) and after it (the capture shrinks the hold by the same amount).
+    // The big number is the bank's balance, hold included: the money held for offline use is still
+    // the customer's. It changes only when the bank captures a payment after sync; the offline bar
+    // below drops the moment the phone pays.
     final avail = app.available;
-    final total = avail == null ? null : avail + app.offlineRoom;
+    final total = avail == null ? null : avail + ((app.state['held'] as num?)?.toInt() ?? 0);
     final limit = app.offlineLimit;
     final at = (app.state['balanceAt'] as num?)?.toInt() ?? 0;
     final updated = at == 0 ? 'not yet' : _ago(DateTime.fromMillisecondsSinceEpoch(at));
