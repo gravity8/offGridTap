@@ -1,0 +1,76 @@
+# OffGridTap sandbox: the platform, the mock bank and Postgres.
+#
+#   cp .env.example .env    # then put real random values in .env (it is gitignored)
+#   docker compose up -d --build
+#
+# Phones reach the platform (8080) and, in the demo app's setup, the mock bank (8081). Postgres is
+# never published. Run ONE replica of each service: the platform keeps its issuer keys on a volume,
+# and the mock bank keeps accounts in memory.
+
+services:
+  # Bundled Postgres, only with the "local-db" profile (COMPOSE_PROFILES=local-db in .env).
+  # With a managed / separate Postgres, leave the profile off and set DB_HOST instead.
+  db:
+    image: postgres:16-alpine
+    profiles: ["local-db"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-offgridtap}
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  mock-bank:
+    build:
+      context: .
+      args:
+        MODULE: mock-partner
+    # CI publishes ghcr.io/<owner>/offgridtap-mock-partner; set MOCK_BANK_IMAGE to pull it instead of building.
+    image: ${MOCK_BANK_IMAGE:-offgridtap/mock-partner:sandbox}
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "8081"
+      MOCKPARTNER_TOKEN: ${PARTNER_TOKEN:?set PARTNER_TOKEN in .env}
+    ports:
+      - "8081:8081"
+
+  platform:
+    build:
+      context: .
+      args:
+        MODULE: platform
+    # CI publishes ghcr.io/<owner>/offgridtap-platform; set PLATFORM_IMAGE to pull it instead of building.
+    image: ${PLATFORM_IMAGE:-offgridtap/platform:sandbox}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false        # skipped when Postgres is external (no local-db profile)
+      mock-bank:
+        condition: service_started
+    environment:
+      SERVER_PORT: "8080"
+      # DB_HOST defaults to the bundled "db" service; set it for a managed / separate Postgres.
+      SPRING_DATASOURCE_URL: jdbc:postgresql://${DB_HOST:-db}:${DB_PORT:-5432}/${DB_NAME:-offgridtap}${DB_URL_PARAMS:-}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      # Talks to the mock bank over the compose network by service name.
+      OFFGRIDTAP_PARTNERBASEURL: http://mock-bank:8081
+      OFFGRIDTAP_PARTNERTOKEN: ${PARTNER_TOKEN}
+      OFFGRIDTAP_ADMINTOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in .env}
+      # Issuer + root keys are created here on first start and must survive restarts.
+      OFFGRIDTAP_ISSUERKEYSFILE: /data/secrets/issuer-keys.properties
+    volumes:
+      - platform-secrets:/data/secrets
+    ports:
+      - "8080:8080"
+
+volumes:
+  pgdata:
+  platform-secrets:

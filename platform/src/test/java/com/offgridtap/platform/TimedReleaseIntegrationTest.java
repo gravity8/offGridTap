@@ -46,6 +46,9 @@ class TimedReleaseIntegrationTest extends PlatformTestSupport {
     SettlementWorker worker;
 
     @Autowired
+    com.offgridtap.platform.claims.Reviews reviews;
+
+    @Autowired
     Claims claims;
 
     @Autowired
@@ -223,6 +226,70 @@ class TimedReleaseIntegrationTest extends PlatformTestSupport {
         assertEquals(0, bank.held(c.bankId), "hold minus the captured first-history claim");
         assertEquals(1_200_000, bank.balance(c.bankId), "charged for the first history only");
         assertEquals(0, receivables(batch), "broken hardware is OffGridTap's loss");
+    }
+
+    // Rule A: a first-history reserve claim after a timed release whose acceptance was made under a
+    // sync the merchant pulled AFTER the batch was blocked is suspicious — the merchant already had
+    // the block list naming this batch and should have declined. It goes to review, not auto-pay,
+    // and rejecting it charges the customer nothing.
+    @Test
+    void suspiciousClaimAfterTimedReleaseIsReviewedAndRejectingItChargesNothing() throws Exception {
+        TestPhones p = phones();
+        TestPhones.Customer c = p.customer(new SoftwareKeys());
+        TestPhones.Merchant a = p.merchant();
+        TestPhones.pay(a, c, 300_000);
+        byte[] batch = c.batchId();
+
+        long due = ((CborValue.Uint) requestRelease(c).get(1)).value();
+        // Make the acceptance's sync look as if the merchant pulled it after the block.
+        long blockAt = db.sql("SELECT extract(epoch FROM release_requested_at)::bigint FROM batches WHERE batch_id = ?")
+                .param(batch).query(Long.class).single();
+        db.sql("UPDATE merchant_syncs SET synced_at = ? WHERE merchant_ref = ? AND pos_id = ?")
+                .params(Times.sql(at(blockAt + HOUR)), a.ref, a.posId).update();
+
+        assertTrue(worker.runTimedReleases(at(due + 1)) >= 1);
+        worker.drain(at(due + 1));
+
+        a.uploadAll();
+        Claims.Claim claim = claim(batch, 1, 1);
+        assertEquals(ClaimState.REVIEW, claim.state(), "suspicious claim is held for a person");
+        assertEquals(Claims.PaidFrom.RESERVE, claim.paidFrom());
+        assertEquals(0, bank.paidTo(a.account), "not paid before a person decides");
+        long caseId = reviews.openCase(batch, 1, 1).orElseThrow();
+
+        reviews.resolve(caseId, com.offgridtap.platform.claims.Reviews.Decision.REJECT);
+        worker.drain(at(due + HOUR));
+        assertEquals(ClaimState.REJECTED, claim(batch, 1, 1).state());
+        assertEquals(0, bank.paidTo(a.account), "a rejected claim is never paid");
+        assertEquals(0, receivables(batch), "and the customer owes nothing for it");
+    }
+
+    // Rule A, approved: a person confirms the suspicious claim is real, so the merchant is paid from
+    // the reserve and the customer owes it, exactly as an honest late claim would have been.
+    @Test
+    void approvingASuspiciousClaimPaysTheMerchantAndChargesTheCustomer() throws Exception {
+        TestPhones p = phones();
+        TestPhones.Customer c = p.customer(new SoftwareKeys());
+        TestPhones.Merchant a = p.merchant();
+        TestPhones.pay(a, c, 300_000);
+        byte[] batch = c.batchId();
+
+        long due = ((CborValue.Uint) requestRelease(c).get(1)).value();
+        long blockAt = db.sql("SELECT extract(epoch FROM release_requested_at)::bigint FROM batches WHERE batch_id = ?")
+                .param(batch).query(Long.class).single();
+        db.sql("UPDATE merchant_syncs SET synced_at = ? WHERE merchant_ref = ? AND pos_id = ?")
+                .params(Times.sql(at(blockAt + HOUR)), a.ref, a.posId).update();
+        worker.runTimedReleases(at(due + 1));
+        worker.drain(at(due + 1));
+        a.uploadAll();
+        long caseId = reviews.openCase(batch, 1, 1).orElseThrow();
+
+        reviews.resolve(caseId, com.offgridtap.platform.claims.Reviews.Decision.APPROVE);
+        worker.drain(at(due + HOUR));
+        assertEquals(ClaimState.PAID, claim(batch, 1, 1).state());
+        assertEquals(300_000, bank.paidTo(a.account), "the merchant is paid in full");
+        assertEquals(1, receivables(batch), "the customer owes it");
+        assertEquals(300_000, ledger.balance(Account.CUSTOMER_RECEIVABLE, HEX.formatHex(c.platform.customerRef())));
     }
 
     // After the claim window too, the window rule wins: review, and never charged to the

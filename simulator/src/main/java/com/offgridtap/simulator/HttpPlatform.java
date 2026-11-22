@@ -233,9 +233,21 @@ public final class HttpPlatform implements Platform {
 
     /** POSTs a CBOR body and decodes the CBOR map answer. */
     public CborValue.Map call(String path, byte[] body) throws IOException {
-        return decode(send(HttpRequest.newBuilder(URI.create(baseUrl + path))
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(baseUrl + path))
                 .header("Content-Type", "application/cbor")
-                .POST(HttpRequest.BodyPublishers.ofByteArray(body))));
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body));
+        // The admin token goes only to admin routes, never to the phone endpoints.
+        String adminToken = adminToken();
+        if (path.startsWith("/v1/admin/") && adminToken != null) {
+            b.header("X-OffGridTap-Admin-Token", adminToken);
+        }
+        return decode(send(b));
+    }
+
+    /** The sandbox admin token: system property {@code offgridtap.admin-token} or env OFFGRIDTAP_ADMINTOKEN. */
+    static String adminToken() {
+        String t = System.getProperty("offgridtap.admin-token", System.getenv("OFFGRIDTAP_ADMINTOKEN"));
+        return t == null || t.isBlank() ? null : t;
     }
 
     private byte[] send(HttpRequest.Builder request) throws IOException {

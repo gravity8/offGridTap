@@ -26,8 +26,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.ToLongFunction;
 
 /**
  * One merchant POS: issues payment requests, decides on tap-2 bundles with
@@ -75,8 +75,16 @@ public final class MerchantTerminal {
     private long offlineLimit;
     private long acceptedSinceSync;
     private List<byte[]> blocked = new ArrayList<>();
-    private Map<String, RequestRecord> requests = new LinkedHashMap<>();
+    private LinkedHashMap<String, RequestRecord> requests = new LinkedHashMap<>();
     private List<Platform.Claim> outbox = new ArrayList<>();
+
+    /**
+     * A request older than the longest a batch stays offline-usable (48 h since its last stamp)
+     * can never be accepted again, so it is dropped; the map is also hard-capped so a busy POS
+     * never grows its saved state without bound.
+     */
+    static final long REQUEST_RETENTION_SECONDS = MerchantVerifier.STAMP_MAX_AGE_SECONDS;
+    static final int MAX_REQUESTS = 512;
 
     private MerchantTerminal(BlobStore store, Signer pos, Clock clock, RootKey root) {
         this.store = store;
@@ -179,6 +187,7 @@ public final class MerchantTerminal {
         lastSyncAt = s.serverTime();
         offlineLimit = s.offlineLimit();
         acceptedSinceSync = 0;
+        pruneRequests();
         blocked = new ArrayList<>(s.blockedCustomers());
         blocked.addAll(s.blockedBatches());
         if (renewed != null) {
@@ -204,6 +213,7 @@ public final class MerchantTerminal {
         try {
             Signed env = Signed.of(body, pos.sign(body));
             RequestRecord rec = new RequestRecord(env, PaymentRequest.decode(env), null, null);
+            pruneRequests();
             requests.put(hex(requestId), rec);
             if (!commit()) {
                 return PhoneResult.failed(PhoneResult.Error.STORAGE);
@@ -307,6 +317,32 @@ public final class MerchantTerminal {
     private RequestState findRequest(byte[] requestId) {
         RequestRecord rec = requests.get(hex(requestId));
         return rec == null ? null : rec.state();
+    }
+
+    /** Drops stale requests and caps the map, so saved state never grows without bound. */
+    private void pruneRequests() {
+        prune(requests, r -> r.request.createdAt(), clock.trustedNow(), REQUEST_RETENTION_SECONDS, MAX_REQUESTS);
+    }
+
+    /**
+     * Removes entries older than {@code retention} (only when the trusted time is known) and then,
+     * if more than {@code max} remain, evicts the oldest first (insertion order). Visible for
+     * testing. A pruned accepted request only loses its re-send copy, never a claim: claims live
+     * in the outbox.
+     */
+    static <T> void prune(LinkedHashMap<String, T> map, ToLongFunction<T> createdAt, Long now,
+            long retention, int max) {
+        if (now != null) {
+            map.values().removeIf(v -> now - createdAt.applyAsLong(v) > retention);
+        }
+        int excess = map.size() - max;
+        if (excess > 0) {
+            java.util.Iterator<String> it = map.keySet().iterator();
+            for (int i = 0; i < excess && it.hasNext(); i++) {
+                it.next();
+                it.remove();
+            }
+        }
     }
 
     // ---- persistence ----

@@ -38,6 +38,16 @@ abstract class PlatformTestSupport {
     static ConfigurableApplicationContext bankApp;
     static String bankUrl;
 
+    // Per-run shared secrets (never committed). The simulator clients read the same system
+    // properties, so every test request carries them exactly as a deployed client would.
+    static final String ADMIN_TOKEN = "test-admin-" + UUID.randomUUID();
+    static final String PARTNER_TOKEN = "test-partner-" + UUID.randomUUID();
+
+    static {
+        System.setProperty("offgridtap.admin-token", ADMIN_TOKEN);
+        System.setProperty("mockpartner.token", PARTNER_TOKEN);
+    }
+
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry r) throws IOException {
         if (bankApp == null) {
@@ -50,10 +60,13 @@ abstract class PlatformTestSupport {
                     "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
                     "--spring.datasource.username=" + POSTGRES.getUsername(),
                     "--spring.datasource.password=" + POSTGRES.getPassword(),
-                    "--spring.flyway.enabled=false");
+                    "--spring.flyway.enabled=false",
+                    "--mockpartner.token=" + PARTNER_TOKEN);
             bankUrl = "http://localhost:" + bankApp.getEnvironment().getProperty("local.server.port");
         }
         Path keys = Files.createTempDirectory("offgridtap-test").resolve("secrets/issuer-keys.properties");
+        r.add("offgridtap.admin-token", () -> ADMIN_TOKEN);
+        r.add("offgridtap.partner-token", () -> PARTNER_TOKEN);
         r.add("offgridtap.partner-base-url", () -> bankUrl);
         r.add("offgridtap.issuer-keys-file", keys::toString);
         // Tests drive the settlement worker themselves, with a short retry budget.

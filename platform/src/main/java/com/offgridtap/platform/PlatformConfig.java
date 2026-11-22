@@ -63,8 +63,8 @@ public class PlatformConfig {
             return new SimulatorAttestationVerifier();
         }
         return new GoogleAttestationVerifier(GoogleTrustAnchors.INSTANCE::invoke,
-                new CachedRevocationList(clock), clock,
-                new AttestationPolicy(props.appPackage(), props.appSigningCertSha256()));
+                new CachedRevocationList(clock, GoogleRevocationListKt::getGoogleRevocationStatusFromWeb), clock,
+                new AttestationPolicy(props.appPackage(), props.appSigningCertSha256(), clock));
     }
 
     @Bean
@@ -76,35 +76,53 @@ public class PlatformConfig {
     }
 
     @Bean
-    HoldAdapter holdAdapter(PlatformProperties props) {
-        return new HttpHoldAdapter(props.partnerBaseUrl());
+    HoldAdapter holdAdapter(PlatformProperties props,
+            @org.springframework.beans.factory.annotation.Value("${offgridtap.partner-token:}") String partnerToken) {
+        return new HttpHoldAdapter(props.partnerBaseUrl(), partnerToken);
     }
 
     /**
-     * Google's attestation revocation list, refreshed hourly. Fails closed: if it has never been
-     * fetched, verification fails rather than skipping the revocation check.
+     * Google's attestation revocation list, refreshed hourly. Fails closed two ways: if it has
+     * never been fetched, and if the last good fetch is older than {@link #MAX_AGE} — a list that
+     * stale can no longer be trusted to name a revoked key, so attestation fails rather than
+     * trusting a possibly-revoked device. Failed refreshes keep serving the last good list only
+     * until that limit, and are retried no more than once per {@link #RETRY_AFTER} so a persistent
+     * outage doesn't hammer Google under the lock on every attestation during a reconnect burst.
      */
     static final class CachedRevocationList implements Supplier<Set<String>> {
+        static final Duration REFRESH_AFTER = Duration.ofHours(1);
+        static final Duration RETRY_AFTER = Duration.ofMinutes(1);
+        static final Duration MAX_AGE = Duration.ofHours(24);
+
         private final Clock clock;
+        private final Supplier<Set<String>> fetch;
         private Set<String> serials;
         private Instant fetchedAt;
+        private Instant lastAttemptAt;
 
-        CachedRevocationList(Clock clock) {
+        CachedRevocationList(Clock clock, Supplier<Set<String>> fetch) {
             this.clock = clock;
+            this.fetch = fetch;
         }
 
         @Override
         public synchronized Set<String> get() {
             Instant now = clock.instant();
-            if (serials == null || fetchedAt.plus(Duration.ofHours(1)).isBefore(now)) {
+            boolean stale = serials == null || fetchedAt.plus(REFRESH_AFTER).isBefore(now);
+            boolean mayRetry = lastAttemptAt == null || !lastAttemptAt.plus(RETRY_AFTER).isAfter(now);
+            if (stale && mayRetry) {
+                lastAttemptAt = now;
                 try {
-                    serials = GoogleRevocationListKt.getGoogleRevocationStatusFromWeb();
+                    serials = fetch.get();
                     fetchedAt = now;
                 } catch (RuntimeException e) {
                     if (serials == null) {
                         throw new IllegalStateException("revocation list unavailable", e);
                     }
                 }
+            }
+            if (serials == null || fetchedAt.plus(MAX_AGE).isBefore(now)) {
+                throw new IllegalStateException("revocation list unavailable or too old to trust");
             }
             return serials;
         }

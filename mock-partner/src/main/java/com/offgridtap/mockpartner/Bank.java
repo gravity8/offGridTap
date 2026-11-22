@@ -195,6 +195,11 @@ public class Bank {
             p = new Payout(payoutId, amount, account, "FAILED");
         } else {
             paidOut.merge(account, amount, Long::sum);
+            // Same bank: an internal book transfer lands in the merchant's own account.
+            Account a = accounts.get(account);
+            if (a != null) {
+                accounts.put(account, new Account(a.customerId(), a.balance() + amount, a.held()));
+            }
             p = new Payout(payoutId, amount, account, "PAID");
         }
         payouts.put(payoutId, p);

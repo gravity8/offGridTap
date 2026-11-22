@@ -6,6 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import com.offgridtap.platform.attest.AttestationPolicy.KeyKind;
 import com.offgridtap.platform.attest.AttestationPolicy.Tier;
 import com.offgridtap.platform.attest.KeyFacts.SecurityLevel;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.Test;
@@ -20,12 +24,17 @@ class AttestationPolicyTest {
     private static final String PACKAGE = "com.offgridtap.demo";
     private static final String CERT = "ab".repeat(32);
     private static final byte[] CHALLENGE = {1, 2, 3, 4};
+    /** Fixed "now" so the patch-level window is deterministic. */
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-11-21T00:00:00Z"), ZoneOffset.UTC);
+    private static final int OS_12 = 120000;
+    private static final YearMonth RECENT_PATCH = YearMonth.of(2026, 6);
 
-    private final AttestationPolicy policy = new AttestationPolicy(PACKAGE, CERT.toUpperCase());
+    private final AttestationPolicy policy = new AttestationPolicy(PACKAGE, CERT.toUpperCase(), CLOCK);
 
     private static KeyFacts good() {
         return new KeyFacts(SecurityLevel.STRONG_BOX, true, true, true, 1, false,
-                KeyFacts.AUTH_PASSWORD | KeyFacts.AUTH_BIOMETRIC, 0, CHALLENGE, Set.of(PACKAGE), Set.of(CERT));
+                KeyFacts.AUTH_PASSWORD | KeyFacts.AUTH_BIOMETRIC, 0, CHALLENGE, Set.of(PACKAGE), Set.of(CERT),
+                OS_12, RECENT_PATCH);
     }
 
     private static KeyFacts with(UnaryOperator<Builder> change) {
@@ -87,6 +96,27 @@ class AttestationPolicyTest {
         refused(with(b -> b.generated(false)), KeyKind.DEVICE);
     }
 
+    // setMaxUsageCount(1) is only hardware-enforced on Android 12+; older releases don't qualify.
+    @Test
+    void osOlderThanAndroid12IsRefused() {
+        refused(with(b -> b.osVersion(110000)), KeyKind.PAYMENT);
+        refused(with(b -> b.osVersion(110000)), KeyKind.DEVICE);
+        refused(with(b -> b.osVersion(null)), KeyKind.PAYMENT);
+    }
+
+    // A device left on a stale security patch has known unpatched hardware/TEE exploits.
+    @Test
+    void stalePatchLevelIsRefused() {
+        refused(with(b -> b.osPatchLevel(YearMonth.of(2024, 1))), KeyKind.PAYMENT);
+        refused(with(b -> b.osPatchLevel(null)), KeyKind.DEVICE);
+    }
+
+    // Exactly at the oldest allowed patch month still qualifies.
+    @Test
+    void patchLevelAtTheBoundaryIsAccepted() throws Exception {
+        policy.decide(with(b -> b.osPatchLevel(YearMonth.of(2025, 11))), CHALLENGE, KeyKind.PAYMENT);
+    }
+
     // A repackaged app or another app on the phone can't get batches.
     @Test
     void otherAppIsRefused() {
@@ -116,6 +146,8 @@ class AttestationPolicyTest {
         Integer authTimeout;
         Set<String> packages;
         Set<String> certs;
+        Integer osVersion;
+        YearMonth osPatchLevel;
 
         Builder(KeyFacts f) {
             level = f.securityLevel();
@@ -128,6 +160,8 @@ class AttestationPolicyTest {
             authTimeout = f.hardwareAuthTimeout();
             packages = f.packageNames();
             certs = f.signingCertSha256s();
+            osVersion = f.osVersion();
+            osPatchLevel = f.osPatchLevel();
         }
 
         Builder level(SecurityLevel v) { level = v; return this; }
@@ -140,10 +174,12 @@ class AttestationPolicyTest {
         Builder authTimeout(Integer v) { authTimeout = v; return this; }
         Builder packages(Set<String> v) { packages = v; return this; }
         Builder certs(Set<String> v) { certs = v; return this; }
+        Builder osVersion(Integer v) { osVersion = v; return this; }
+        Builder osPatchLevel(YearMonth v) { osPatchLevel = v; return this; }
 
         KeyFacts build() {
             return new KeyFacts(level, generated, bootVerified, locked, usageLimit, noAuthRequired, authType,
-                    authTimeout, CHALLENGE, packages, certs);
+                    authTimeout, CHALLENGE, packages, certs, osVersion, osPatchLevel);
         }
     }
 }

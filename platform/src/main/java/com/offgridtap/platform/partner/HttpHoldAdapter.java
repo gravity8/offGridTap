@@ -27,11 +27,19 @@ public final class HttpHoldAdapter implements HoldAdapter {
 
     private final RestClient http;
 
-    public HttpHoldAdapter(String baseUrl) {
+    /** Header carrying the shared secret the mock bank requires (a real partner would use mTLS). */
+    public static final String PARTNER_TOKEN_HEADER = "X-OffGridTap-Partner-Token";
+
+    /** @param partnerToken sent on every call; blank sends none */
+    public HttpHoldAdapter(String baseUrl, String partnerToken) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(5));
         factory.setReadTimeout(Duration.ofSeconds(10));
-        this.http = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
+        RestClient.Builder b = RestClient.builder().baseUrl(baseUrl).requestFactory(factory);
+        if (partnerToken != null && !partnerToken.isBlank()) {
+            b.defaultHeader(PARTNER_TOKEN_HEADER, partnerToken);
+        }
+        this.http = b.build();
     }
 
     @Override

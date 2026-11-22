@@ -108,7 +108,9 @@ public final class GoogleAttestationVerifier implements AttestationVerifier {
                 toInt(hw.getAuthTimeout()),
                 d.getAttestationChallenge().toByteArray(),
                 packages,
-                signatures);
+                signatures,
+                toInt(hw.getOsVersion()),
+                hw.getOsPatchLevel() == null ? null : hw.getOsPatchLevel().getYearMonth());
     }
 
     private static com.android.keyattestation.verifier.SecurityLevel minLevel(KeyDescription d) {
