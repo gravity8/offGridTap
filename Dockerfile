@@ -28,13 +28,13 @@ RUN gradle --no-daemon -q :${MODULE}:bootJar -x test \
  && cp ${MODULE}/build/libs/${MODULE}.jar /src/application.jar
 
 # ---- 2. extract layers ----
-FROM eclipse-temurin:21-jre AS extract
+FROM eclipse-temurin:25-jre AS extract
 WORKDIR /extract
 COPY --from=build /src/application.jar application.jar
 RUN java -Djarmode=tools -jar application.jar extract --layers --destination layers
 
 # ---- 3. runtime ----
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:25-jre
 RUN groupadd --system app && useradd --system --gid app --home /app app \
  && mkdir -p /app /data/secrets && chown -R app:app /app /data
 WORKDIR /app
