@@ -385,7 +385,12 @@ class _BalanceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // The big number is the bank's balance, hold included: the money held for offline use is still
+    // the customer's. It changes only when the bank captures a payment after sync; the offline bar
+    // below drops the moment the phone pays.
     final avail = app.available;
+    final total = avail == null ? null : avail + ((app.state['held'] as num?)?.toInt() ?? 0);
+    final limit = app.offlineLimit;
     final at = (app.state['balanceAt'] as num?)?.toInt() ?? 0;
     final updated = at == 0 ? 'not yet' : _ago(DateTime.fromMillisecondsSinceEpoch(at));
     return Container(
@@ -397,23 +402,31 @@ class _BalanceCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Bank balance', style: TextStyle(color: Colors.white70)),
+          const Text('Balance', style: TextStyle(color: Colors.white70)),
           const SizedBox(height: 6),
-          Text(avail == null ? '—' : naira(avail),
+          Text(total == null ? '—' : naira(total),
               style: const TextStyle(color: Colors.white, fontSize: 34, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(12)),
-            child: Row(children: [
-              const Icon(Icons.wifi_off, color: Colors.white, size: 18),
-              const SizedBox(width: 8),
+          if (limit > 0) ...[
+            const SizedBox(height: 16),
+            Row(children: [
+              const Icon(Icons.wifi_off, color: Colors.white70, size: 16),
+              const SizedBox(width: 6),
               Expanded(
-                child: Text('Offline money ready: ${naira(app.offlineRoom)} of ${naira(app.offlineLimit)}',
-                    style: const TextStyle(color: Colors.white)),
+                child: Text('Offline limit left: ${naira(app.offlineRoom)} of ${naira(limit)}',
+                    style: const TextStyle(color: Colors.white70, fontSize: 13)),
               ),
             ]),
-          ),
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: app.offlineRoom / limit,
+                minHeight: 6,
+                color: Colors.white,
+                backgroundColor: Colors.white.withValues(alpha: 0.2),
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
           Text('Updated $updated · pull down to refresh', style: const TextStyle(color: Colors.white60, fontSize: 12)),
         ],
