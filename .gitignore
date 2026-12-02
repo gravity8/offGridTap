@@ -29,3 +29,4 @@ gha-creds-*.json
 
 # Local copy of the Claude chat history: personal data and possibly key material; never commit.
 chat-history/
+.tokensave
