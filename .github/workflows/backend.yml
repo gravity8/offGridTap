@@ -62,7 +62,7 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       # Testcontainers uses the runner's Docker; the build only points at Colima when its socket exists.
       - name: gradle check
