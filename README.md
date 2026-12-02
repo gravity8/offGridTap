@@ -653,6 +653,6 @@ Found a vulnerability? Please report it privately, not in a public issue. See
 
 ## License
 
-Proprietary. Copyright (c) 2026 OffGridTap. All rights reserved. The source is visible for review
+Proprietary. Copyright (c) 2026 David Adisa. All rights reserved. The source is visible for review
 only; using, copying, modifying or distributing it needs written permission. See
 [`LICENSE`](LICENSE).
