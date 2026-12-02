@@ -74,7 +74,7 @@ jobs:
       - name: Build APK
         run: flutter build apk --release --split-per-abi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.app }}-apk
           path: ${{ matrix.app }}/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
