@@ -1,0 +1,39 @@
+OffGridTap Proprietary License
+
+Copyright (c) 2026 OffGridTap. All rights reserved.
+
+This repository and everything in it (source code, documentation, protocol
+specifications, schemas, test vectors, designs and other materials, together
+the "Software") are the confidential and proprietary property of OffGridTap.
+
+The Software is made publicly visible for review and evaluation only. It is
+NOT open source. Making it visible grants no license or right of any kind,
+except the limited rights to view and fork it on GitHub that GitHub's Terms of
+Service require.
+
+Without prior written permission from OffGridTap, you may not:
+
+  1. use, run, deploy or host the Software, or any part of it, for any purpose,
+     including in production, in a pilot, or to process real payments;
+  2. copy, modify, translate, adapt or create derivative works of the Software;
+  3. distribute, sublicense, sell, lease, lend or otherwise make the Software
+     available to anyone else;
+  4. embed the Software, or any SDK built from it, in another application or
+     service;
+  5. implement the OffGridTap protocol, or build a compatible implementation,
+     from the specifications, schemas or test vectors in this repository.
+
+Partners, licensees and contributors may use the Software only under a separate
+written agreement with OffGridTap, and only as that agreement allows.
+
+Third-party components that the Software depends on or refers to remain under
+their own licenses. This license does not change those licenses.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL OFFGRIDTAP BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OF OR OTHER DEALINGS IN THE SOFTWARE.
+
+To ask about licensing, contact the repository owner through GitHub.
