@@ -109,7 +109,7 @@ jobs:
             type=sha,prefix=sha-
             type=semver,pattern={{version}}
 
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           build-args: MODULE=${{ matrix.module }}
